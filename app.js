@@ -693,6 +693,9 @@ let currentQuoteNumber = quoteSequenceStart;
 let currentQuoteDate = "";
 let requestedQuoteNumber = null;
 let editingQuoteId = null;
+let quoteContextVersion = 0;
+let quoteSaveOperation = null;
+let lastSavedQuoteSnapshot = null;
 let quoteAppStarted = false;
 let requirementsState = { collaborators: [] };
 let editingRequirementsCollaboratorId = null;
@@ -2244,6 +2247,8 @@ function setQuoteSequence(number) {
 
 function clearEditingQuote() {
   editingQuoteId = null;
+  quoteContextVersion += 1;
+  lastSavedQuoteSnapshot = null;
 }
 
 function setEditingQuote(record) {
@@ -2345,6 +2350,42 @@ const localPdfFolderDbName = "cotizador-live-local-pdf-folder";
 const localPdfFolderStoreName = "handles";
 const localPdfFolderKey = "pdf-folder";
 const preferredLocalPdfFolderName = "Cotizaciones liveproductionsgt";
+const localPdfCopyTasks = new Map();
+
+function assertLocalCopyActive(task) {
+  if (task && !task.isCurrent()) task.controller.abort();
+  if (task?.controller.signal.aborted) {
+    throw new Error("La copia local se canceló o tardó demasiado.");
+  }
+}
+
+async function localCopyStep(task, promise, lateCleanup = null) {
+  const result = await promise;
+  if (task && !task.isCurrent()) task.controller.abort();
+  if (task?.controller.signal.aborted) {
+    if (lateCleanup) await lateCleanup(result).catch(() => {});
+    assertLocalCopyActive(task);
+  }
+  return result;
+}
+
+async function writeLocalQuoteFile(directoryHandle, fileName, contents, task = null) {
+  assertLocalCopyActive(task);
+  const handle = await localCopyStep(task, directoryHandle.getFileHandle(fileName, { create: true }));
+  const writable = await localCopyStep(task, handle.createWritable(), (stream) => stream.abort());
+  task?.writers.add(writable);
+  try {
+    assertLocalCopyActive(task);
+    await localCopyStep(task, writable.write(contents));
+    assertLocalCopyActive(task);
+    await localCopyStep(task, writable.close());
+  } catch (error) {
+    await writable.abort().catch(() => {});
+    throw error;
+  } finally {
+    task?.writers.delete(writable);
+  }
+}
 
 function openLocalPdfFolderDb() {
   return new Promise((resolve, reject) => {
@@ -2382,20 +2423,21 @@ async function writeLocalPdfFolderHandle(handle) {
   });
 }
 
-async function ensureWritableFolderHandle(handle) {
+async function ensureWritableFolderHandle(handle, { interactive = true, task = null } = {}) {
+  assertLocalCopyActive(task);
   if (!handle) return null;
   if (typeof handle.queryPermission === "function") {
-    const currentPermission = await handle.queryPermission({ mode: "readwrite" });
+    const currentPermission = await localCopyStep(task, handle.queryPermission({ mode: "readwrite" }));
     if (currentPermission === "granted") return handle;
   }
-  if (typeof handle.requestPermission === "function") {
-    const requestedPermission = await handle.requestPermission({ mode: "readwrite" });
+  if (interactive && typeof handle.requestPermission === "function") {
+    const requestedPermission = await localCopyStep(task, handle.requestPermission({ mode: "readwrite" }));
     if (requestedPermission === "granted") return handle;
   }
   return null;
 }
 
-async function chooseLocalPdfFolder(setStatus = setDriveStatus, button = null) {
+async function chooseLocalPdfFolder(setStatus = setDriveStatus, button = null, task = null) {
   if (!window.showDirectoryPicker) {
     setStatus("Este navegador no permite elegir carpeta. Use Chrome o Edge en computadora.", "error");
     return null;
@@ -2409,22 +2451,24 @@ async function chooseLocalPdfFolder(setStatus = setDriveStatus, button = null) {
 
   try {
     setStatus(`Seleccione Documentos > ${preferredLocalPdfFolderName}.`);
-    const directoryHandle = await window.showDirectoryPicker({
+    assertLocalCopyActive(task);
+    const directoryHandle = await localCopyStep(task, window.showDirectoryPicker({
       id: "cotizaciones-liveproductionsgt",
       mode: "readwrite",
       startIn: "documents"
-    });
-    const writableHandle = await ensureWritableFolderHandle(directoryHandle);
+    }));
+    const writableHandle = await ensureWritableFolderHandle(directoryHandle, { task });
     if (!writableHandle) throw new Error("No se otorgó permiso para guardar en esa carpeta.");
     const folderName = writableHandle.name || "";
     if (!isPreferredLocalPdfFolderName(folderName)) {
       throw new Error(`Seleccione la carpeta exacta: ${preferredLocalPdfFolderName}.`);
     }
-    await writeLocalPdfFolderHandle(writableHandle);
-    setLocalFolderStatus(`Carpeta configurada: ${folderName}.`, "success");
+    await localCopyStep(task, writeLocalPdfFolderHandle(writableHandle));
+    if (!task || task.isCurrent()) setLocalFolderStatus(`Carpeta configurada: ${folderName}.`, "success");
     setStatus(`Carpeta local configurada: ${folderName}.`, "success");
     return writableHandle;
   } catch (error) {
+    if (task?.controller.signal.aborted) throw error;
     if (error?.name === "AbortError") {
       setStatus("Selección de carpeta cancelada.", "error");
       return null;
@@ -2489,14 +2533,16 @@ async function editableQuotePayload(record) {
   };
 }
 
-async function writeEditableQuoteToDirectory(record, directoryHandle) {
-  const payload = await editableQuotePayload(record);
-  const fileHandle = await directoryHandle.getFileHandle(editableQuoteFileName(record), { create: true });
-  const writable = await fileHandle.createWritable();
-  await writable.write(
-    new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" })
+async function writeEditableQuoteToDirectory(record, directoryHandle, task = null) {
+  assertLocalCopyActive(task);
+  const payload = await localCopyStep(task, editableQuotePayload(record));
+  await writeLocalQuoteFile(
+    directoryHandle,
+    editableQuoteFileName(record),
+    new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" }),
+    task
   );
-  await writable.close();
+  if (task) task.editableSaved = true;
   return payload;
 }
 
@@ -2514,16 +2560,17 @@ async function downloadEditableQuoteFile(record) {
   return true;
 }
 
-async function writePdfRecordToDirectory(record, directoryHandle, setStatus = null) {
+async function writePdfRecordToDirectory(record, directoryHandle, setStatus = null, task = null) {
+  assertLocalCopyActive(task);
   const fileName = record.fileName || buildPdfFileName();
-  const response = await fetch(absoluteAppUrl(record.pdfUrl), { credentials: "same-origin" });
+  const response = await localCopyStep(task, fetch(absoluteAppUrl(record.pdfUrl), {
+    credentials: "same-origin", cache: "no-store", signal: task?.controller.signal
+  }));
   if (!response.ok) throw new Error("No se pudo descargar el PDF guardado.");
-  const pdfBlob = await response.blob();
-  const fileHandle = await directoryHandle.getFileHandle(fileName, { create: true });
-  const writable = await fileHandle.createWritable();
-  await writable.write(pdfBlob);
-  await writable.close();
-  await writeEditableQuoteToDirectory({ ...record, fileName }, directoryHandle);
+  const pdfBlob = await localCopyStep(task, response.blob());
+  await writeLocalQuoteFile(directoryHandle, fileName, pdfBlob, task);
+  if (task) task.pdfSaved = true;
+  await writeEditableQuoteToDirectory({ ...record, fileName }, directoryHandle, task);
 
   if (setStatus) {
     const folderName = directoryHandle.name || "carpeta elegida";
@@ -2532,10 +2579,11 @@ async function writePdfRecordToDirectory(record, directoryHandle, setStatus = nu
   return true;
 }
 
-async function configuredLocalPdfFolderHandle() {
+async function configuredLocalPdfFolderHandle({ interactive = false, task = null } = {}) {
+  assertLocalCopyActive(task);
   if (!window.showDirectoryPicker) return null;
-  let directoryHandle = await readLocalPdfFolderHandle().catch(() => null);
-  directoryHandle = await ensureWritableFolderHandle(directoryHandle);
+  let directoryHandle = await localCopyStep(task, readLocalPdfFolderHandle().catch(() => null));
+  directoryHandle = await ensureWritableFolderHandle(directoryHandle, { interactive, task });
   if (!directoryHandle) return null;
   const folderName = directoryHandle.name || "";
   return isPreferredLocalPdfFolderName(folderName) ? directoryHandle : null;
@@ -2562,73 +2610,96 @@ async function refreshLocalFolderStatus() {
   setLocalFolderStatus(`Carpeta configurada: ${folderName}.`, "success");
 }
 
-async function savePdfOnConfiguredComputer(record, setStatus = null) {
+async function runLocalPdfCopy(record, {
+  interactive = false, setStatus = null, isCurrent = () => true, timeoutMs = 30000
+} = {}) {
   if (!record?.pdfUrl) return false;
-  try {
-    let directoryHandle = await configuredLocalPdfFolderHandle();
-    if (!directoryHandle && setStatus) {
-      directoryHandle = await chooseLocalPdfFolder(setStatus);
-    }
-    if (!directoryHandle) return false;
-    return await writePdfRecordToDirectory(record, directoryHandle, setStatus);
-  } catch (error) {
-    if (setStatus) {
-      setStatus(
-        `La cotización quedó guardada en la web, pero no se pudo copiar a la carpeta local: ${error.message}`,
-        "error"
-      );
-    }
+  const key = record.fileName || record.pdfUrl;
+  const report = (message, type = "") => {
+    if (isCurrent() && setStatus) setStatus(message, type);
+  };
+  if (localPdfCopyTasks.has(key)) {
+    report("Guardado en la web. La copia local anterior sigue pendiente; espere a que termine o se cierre antes de reintentar. El guardado web sigue disponible.", "error");
     return false;
+  }
+
+  const task = { controller: new AbortController(), writers: new Set(), pdfSaved: false, editableSaved: false, isCurrent, recordId: record.id };
+  localPdfCopyTasks.set(key, task);
+  const stopWriters = () => {
+    // Before a stream exists, the barriers can safely discard every late result.
+    if (!task.writers.size && localPdfCopyTasks.get(key) === task) localPdfCopyTasks.delete(key);
+    for (const writer of task.writers) Promise.resolve().then(() => writer.abort()).catch(() => {});
+  };
+  task.controller.signal.addEventListener("abort", stopWriters, { once: true });
+  const taskReport = (message, type = "") => {
+    if (!task.controller.signal.aborted) report(message, type);
+  };
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      task.controller.abort();
+      reject(new Error("La copia local tardó demasiado."));
+    }, timeoutMs);
+  });
+  const work = (async () => {
+    if (interactive && !window.showDirectoryPicker) {
+      // Resolve the editable before triggering either browser download.
+      const payload = await localCopyStep(task, editableQuotePayload(record));
+      assertLocalCopyActive(task);
+      downloadPdfFile(record);
+      await localCopyStep(task, downloadEditableQuoteFile({ ...record, quoteData: payload.quoteData }));
+      taskReport("Guardado en la web. Descargas de PDF y editable solicitadas; confirme ambos archivos en Descargas.", "success");
+      return true;
+    }
+    taskReport("Guardado en la web. Copia local de PDF y editable en curso...");
+    let directoryHandle = await configuredLocalPdfFolderHandle({ interactive, task });
+    if (!directoryHandle && interactive) {
+      directoryHandle = await chooseLocalPdfFolder(taskReport, null, task);
+    }
+    assertLocalCopyActive(task);
+    if (!directoryHandle) {
+      taskReport("Guardado en la web. Copia local pendiente: use Guardar en computadora para elegir o autorizar la carpeta.");
+      return false;
+    }
+    await writePdfRecordToDirectory(record, directoryHandle, null, task);
+    taskReport(`Guardado en la web. PDF y editable copiados a ${directoryHandle.name || "la carpeta elegida"}: ${key}`, "success");
+    return true;
+  })();
+  // Keep the lock until non-cancelable disk/picker operations actually settle.
+  // A late result is fenced by localCopyStep and cannot start another write.
+  work.finally(() => {
+    if (localPdfCopyTasks.get(key) === task) localPdfCopyTasks.delete(key);
+    task.controller.signal.removeEventListener("abort", stopWriters);
+  }).catch(() => {});
+  try {
+    return await Promise.race([work, timeout]);
+  } catch (error) {
+    task.controller.abort();
+    const detail = task.pdfSaved && !task.editableSaved
+      ? "El PDF se copió, pero no se confirmó el editable JSON."
+      : "No se confirmó la copia completa de PDF y editable; los archivos locales pueden seguir siendo anteriores.";
+    report(`Guardado en la web. ${detail} ${error.message || "La copia local falló."} Reintente con Guardar en computadora; no necesita guardar otra vez en la web.`, "error");
+    return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-async function savePdfOnThisComputer(record, setStatus = setDriveStatus, button = null) {
-  if (!record.pdfUrl) {
-    setStatus("Esta cotización no tiene PDF para guardar en la computadora.", "error");
+async function savePdfOnConfiguredComputer(record, setStatus = null, isCurrent = () => true) {
+  return runLocalPdfCopy(record, { setStatus, isCurrent });
+}
+
+async function savePdfOnThisComputer(record, setStatus = setDriveStatus, button = null, isCurrent = () => true) {
+  if (!record?.pdfUrl) {
+    if (isCurrent()) setStatus("Esta cotización no tiene PDF para guardar en la computadora.", "error");
     return false;
   }
-
   const previousText = button?.textContent || "";
-  if (button) {
-    button.disabled = true;
-    button.textContent = "Guardando...";
-  }
-  setStatus("Preparando descarga del PDF...");
-
+  if (button) { button.disabled = true; button.textContent = "Copiando..."; }
   try {
-    const fileName = record.fileName || buildPdfFileName();
-
-    if (!window.showDirectoryPicker) {
-      downloadPdfFile(record);
-      await downloadEditableQuoteFile(record);
-      setStatus(
-        `PDF y editable descargados. Para guardarlos directo en Documentos > ${preferredLocalPdfFolderName}, use Chrome o Edge en computadora.`,
-        "success"
-      );
-      return true;
-    }
-
-    let directoryHandle = await readLocalPdfFolderHandle().catch(() => null);
-    directoryHandle = await ensureWritableFolderHandle(directoryHandle);
-
-    if (!directoryHandle) {
-      directoryHandle = await chooseLocalPdfFolder(setStatus);
-      if (!directoryHandle) return false;
-    }
-
-    return await writePdfRecordToDirectory({ ...record, fileName }, directoryHandle, setStatus);
-  } catch (error) {
-    if (error?.name === "AbortError") {
-      setStatus("Guardado local cancelado. El PDF sigue disponible en el historial.", "error");
-      return false;
-    }
-    setStatus(error.message || "No se pudo guardar el PDF en esta computadora.", "error");
-    return false;
+    return await runLocalPdfCopy(record, { interactive: true, setStatus, isCurrent });
   } finally {
-    if (button) {
-      button.disabled = false;
-      button.textContent = previousText || "Guardar en computadora";
-    }
+    if (button) { button.disabled = false; button.textContent = previousText || "Guardar en computadora"; }
   }
 }
 
@@ -2749,12 +2820,14 @@ function clearLastSavedActions() {
   elements.lastSavedActions.classList.add("is-hidden");
 }
 
-function renderLastSavedActions(record) {
+function renderLastSavedActions(record, isCurrent = () => true) {
   clearNode(elements.lastSavedActions);
   elements.lastSavedActions.append(
     buttonElement("Abrir PDF", () => openPdf(record)),
-    buttonElement("Elegir carpeta", (event, button) => chooseLocalPdfFolder(setDriveStatus, button)),
-    buttonElement("Guardar en computadora", (event, button) => savePdfOnThisComputer(record, setDriveStatus, button)),
+    buttonElement("Elegir carpeta", (event, button) => chooseLocalPdfFolder((message, type) => {
+      if (isCurrent()) setDriveStatus(message, type);
+    }, button)),
+    buttonElement("Guardar en computadora", (event, button) => savePdfOnThisComputer(record, setDriveStatus, button, isCurrent)),
     buttonElement("Enviar PDF por WhatsApp", (event, button) => sendWhatsappPdf(record, setDriveStatus, button))
   );
   elements.lastSavedActions.classList.remove("is-hidden");
@@ -3655,6 +3728,7 @@ async function fetchNextQuoteNumber() {
 }
 
 function renderBatchSavedResults(results) {
+  const isCurrent = () => batchState.saved && batchState.results === results;
   clearNode(elements.batchSavedResults);
   results.forEach((result) => {
     const row = document.createElement("div");
@@ -3676,7 +3750,7 @@ function renderBatchSavedResults(results) {
       sendWhatsappPdf(result, setBatchStatus, button)
     );
     const localSaveButton = buttonElement("Guardar en computadora", (event, button) =>
-      savePdfOnThisComputer(result, setBatchStatus, button)
+      savePdfOnThisComputer(result, setBatchStatus, button, isCurrent)
     );
 
     actions.append(link, localSaveButton, whatsappButton);
@@ -3686,7 +3760,7 @@ function renderBatchSavedResults(results) {
 
   if (results.length > 1) {
     const saveAllLocalButton = buttonElement("Guardar todos en computadora", (event, button) =>
-      saveBatchPdfsOnThisComputer(results, button)
+      saveBatchPdfsOnThisComputer(results, button, isCurrent)
     );
     saveAllLocalButton.classList.add("batch-send-all-button");
     const sendAllButton = buttonElement("Enviar todos por WhatsApp", (event, button) =>
@@ -3699,7 +3773,7 @@ function renderBatchSavedResults(results) {
   elements.batchSavedResults.classList.remove("is-hidden");
 }
 
-async function saveBatchPdfsOnThisComputer(results, button = null) {
+async function saveBatchPdfsOnThisComputer(results, button = null, isCurrent = () => true) {
   const savedResults = Array.isArray(results) ? results.filter((result) => result.pdfUrl) : [];
   if (!savedResults.length) {
     setBatchStatus("No hay PDFs guardados para guardar en esta computadora.", "error");
@@ -3714,33 +3788,26 @@ async function saveBatchPdfsOnThisComputer(results, button = null) {
 
   let completed = 0;
   for (const record of savedResults) {
-    const ok = await savePdfOnThisComputer(record, setBatchStatus);
+    if (!isCurrent()) break;
+    const ok = await savePdfOnThisComputer(record, setBatchStatus, null, isCurrent);
     if (ok) completed += 1;
   }
 
-  setBatchStatus(`${completed} PDF(s) guardado(s) en esta computadora.`, completed ? "success" : "error");
+  if (isCurrent()) setBatchStatus(`${completed} de ${savedResults.length} copias locales completas (PDF y editable). Las cotizaciones siguen guardadas en la web.`, completed === savedResults.length ? "success" : "error");
   if (button) {
     button.disabled = false;
     button.textContent = previousText || "Guardar todos en computadora";
   }
 }
 
-async function saveBatchPdfsOnConfiguredComputer(results) {
+async function saveBatchPdfsOnConfiguredComputer(results, isCurrent = () => true) {
   const savedResults = Array.isArray(results) ? results.filter((result) => result.pdfUrl) : [];
   if (!savedResults.length) return 0;
 
-  let directoryHandle = await configuredLocalPdfFolderHandle();
-  if (!directoryHandle) directoryHandle = await chooseLocalPdfFolder(setBatchStatus);
-  if (!directoryHandle) return 0;
-
   let completed = 0;
   for (const record of savedResults) {
-    try {
-      await writePdfRecordToDirectory(record, directoryHandle);
-      completed += 1;
-    } catch {
-      // Si una copia local falla, la cotización principal ya quedó guardada en Render.
-    }
+    if (!isCurrent()) break;
+    if (await savePdfOnConfiguredComputer(record, null, isCurrent)) completed += 1;
   }
   return completed;
 }
@@ -3775,7 +3842,7 @@ async function sendBatchWhatsappPdfs(results, button = null) {
 }
 
 async function saveBatchQuotes() {
-  if (!batchState.started || !batchState.drafts.length || batchState.saving) return;
+  if (!batchState.started || !batchState.drafts.length || batchState.saving || quoteSaveOperation) return;
   captureActiveBatchDraft();
 
   const quoteNumbers = batchState.drafts.map((draft) => cleanManualQuoteNumber(draft.data.quoteNumber));
@@ -3805,6 +3872,7 @@ async function saveBatchQuotes() {
   setBatchStatus("Preparando PDFs individuales...");
 
   const activeIndex = batchState.activeIndex;
+  let batchCopyResults = null;
 
   try {
     const quotes = [];
@@ -3855,11 +3923,9 @@ async function saveBatchQuotes() {
     renderBatchSavedResults(batchState.results);
     renderBatchDraftList();
     renderBatchHeaderState();
-    const localSavedCount = await saveBatchPdfsOnConfiguredComputer(batchState.results);
-    if (!localSavedCount) refreshLocalFolderStatus();
+    batchCopyResults = batchState.results;
     setBatchStatus(
-      `${batchState.results.length} PDFs guardados en ${result.folder || "cotizaciones-generadas"}.` +
-        `${localSavedCount ? ` También se copiaron ${localSavedCount} PDF(s) a esta computadora.` : ""}` +
+      `${batchState.results.length} PDFs guardados en la web. Copia local pendiente.` +
         ` Siguiente correlativo: ${result.nextNumber}.`,
       "success"
     );
@@ -3867,7 +3933,7 @@ async function saveBatchQuotes() {
       `${batchState.results.length} cotizaciones guardadas en ${result.folder || "cotizaciones-generadas"}.`,
       "success"
     );
-    fetchHistory();
+    fetchHistory("", { loadMatch: false, isCurrent: () => batchState.results === batchCopyResults });
   } catch (error) {
     batchState.suppressCapture = false;
     batchState.saved = false;
@@ -3886,10 +3952,23 @@ async function saveBatchQuotes() {
     elements.batchServiceSelect.value = elements.packageSelect.value;
     renderBatchDraftList();
   }
+  if (batchCopyResults) {
+    const context = quoteContextVersion;
+    const isCurrent = () => batchState.saved && batchState.results === batchCopyResults && quoteContextVersion === context;
+    void saveBatchPdfsOnConfiguredComputer(batchCopyResults, isCurrent).then((count) => {
+      if (isCurrent()) setBatchStatus(
+        `${batchCopyResults.length} cotizaciones guardadas en la web. ${count} de ${batchCopyResults.length} copias locales completas (PDF y editable).` +
+          (count < batchCopyResults.length ? " Use Guardar en computadora para reintentar las pendientes, sin volver a guardar en la web." : ""),
+        count === batchCopyResults.length ? "success" : "error"
+      );
+    }).catch(() => {});
+  }
 }
 
 async function saveQuoteToFolder() {
-  const isEditing = Boolean(editingQuoteId);
+  if (quoteSaveOperation || batchState.saving) return;
+  const targetQuoteId = editingQuoteId;
+  const isEditing = Boolean(targetQuoteId);
   const confirmed = window.confirm(
     isEditing
       ? `¿Está seguro que desea actualizar la cotización ${quoteCode()}?\n\nAceptar reemplazará el PDF de esta cotización sin cambiar el correlativo.`
@@ -3900,47 +3979,85 @@ async function saveQuoteToFolder() {
     return;
   }
 
-  setDriveStatus("Preparando PDF...");
-  clearLastSavedActions();
+  const operation = {};
+  quoteSaveOperation = operation;
+  const context = quoteContextVersion;
+  const isSameContext = () => quoteContextVersion === context;
+  let savedRecord = null;
+  let savedSnapshot = null;
+  let shouldCopy = false;
+  const previousButtonText = elements.topSaveButton.textContent;
   elements.topSaveButton.disabled = true;
-
+  elements.topSaveButton.textContent = "Guardando…";
   try {
+    // Capture the data and clone the document synchronously, before any await.
+    const quoteData = cloneQuoteData(buildQuoteData());
+    const fingerprint = JSON.stringify(quoteData);
+    if (lastSavedQuoteSnapshot?.context === context && lastSavedQuoteSnapshot.fingerprint === fingerprint) {
+      setDriveStatus("Esta versión ya está guardada en la web. Para copiar PDF y editable use Guardar en computadora.", "success");
+      return;
+    }
+    lastSavedQuoteSnapshot = null;
+    for (const [key, task] of localPdfCopyTasks) {
+      if ((targetQuoteId && Number(task.recordId) === Number(targetQuoteId)) || key === quoteData.fileName) {
+        task.controller.abort();
+      }
+    }
+    setDriveStatus("Preparando PDF...");
+    clearLastSavedActions();
     const payload = {
-      fileName: buildPdfFileName(),
+      fileName: quoteData.fileName || buildPdfFileName(),
       html: await buildPdfHtml(),
-      quoteData: buildQuoteData()
+      quoteData
     };
-    setDriveStatus(isEditing ? "Actualizando PDF guardado..." : "Guardando PDF en carpeta local...");
-    const result = await apiRequest(isEditing ? `/api/cotizaciones/${editingQuoteId}` : "/api/cotizaciones", {
+    if (!isSameContext()) return;
+    setDriveStatus(isEditing ? "Actualizando cotización en la web..." : "Guardando cotización en la web...");
+    const result = await apiRequest(isEditing ? `/api/cotizaciones/${targetQuoteId}` : "/api/cotizaciones", {
       method: isEditing ? "PUT" : "POST",
       body: JSON.stringify(payload)
     });
     if (!result.id || !result.fileName || !result.pdfUrl) throw new Error("No se recibió la confirmación completa del guardado. Revise Historial antes de repetirlo; la cotización sigue abierta.");
-    setDriveStatus(
-      `${isEditing ? "Actualizado" : "Guardado"}: ${result.fileName} en ${result.folder || "cotizaciones-generadas"}`,
-      "success"
-    );
-    const savedRecord = {
+    savedRecord = {
       ...payload.quoteData,
       ...result,
       quoteData: payload.quoteData,
       serviceName: payload.quoteData.packageName,
       total: payload.quoteData.totals?.grandTotal || 0
     };
-    renderLastSavedActions(savedRecord);
-    const localCopySaved = await savePdfOnConfiguredComputer(savedRecord, setDriveStatus);
-    if (!localCopySaved) refreshLocalFolderStatus();
-    if (result.pdfUrl) openPdf(result);
     const nextNumber = parseStoredNumber(result.nextNumber);
     if (nextNumber) {
       writeStoredValue(quoteStorageKeys.currentNumber, nextNumber.toString());
       writeStoredValue(quoteStorageKeys.currentDate, todayIso());
     }
-    fetchHistory();
+    if (isSameContext()) {
+      // Edits made while saving remain in the form; the next save updates this ID.
+      if (quoteNumberValue() === String(quoteData.quoteNumber)) setEditingQuote(savedRecord);
+      savedSnapshot = { context, fingerprint, record: savedRecord };
+      lastSavedQuoteSnapshot = savedSnapshot;
+      const isCurrent = () => isSameContext() && lastSavedQuoteSnapshot === savedSnapshot &&
+        JSON.stringify(buildQuoteData()) === fingerprint;
+      renderLastSavedActions(savedRecord, () => isSameContext() && lastSavedQuoteSnapshot === savedSnapshot);
+      shouldCopy = isCurrent();
+      setDriveStatus(shouldCopy
+        ? `Guardado en la web: ${result.fileName}. Copia local pendiente.`
+        : `Guardada en la web la versión enviada de ${result.fileName}. Hay cambios posteriores en el formulario; guárdelos cuando termine.`, "success");
+      if (shouldCopy) openPdf(result);
+      fetchHistory("", { loadMatch: false, isCurrent: isSameContext });
+    }
   } catch (error) {
-    setDriveStatus(error.message, "error");
+    if (isSameContext()) setDriveStatus(error.message, "error");
   } finally {
-    elements.topSaveButton.disabled = false;
+    if (quoteSaveOperation === operation) {
+      quoteSaveOperation = null;
+      elements.topSaveButton.disabled = false;
+      elements.topSaveButton.textContent = previousButtonText;
+    }
+  }
+  if (shouldCopy && savedRecord) {
+    const isCurrent = () => isSameContext() && lastSavedQuoteSnapshot === savedSnapshot &&
+      JSON.stringify(buildQuoteData()) === savedSnapshot.fingerprint;
+    // Copying to a computer must never keep the web save button disabled.
+    void savePdfOnConfiguredComputer(savedRecord, setDriveStatus, isCurrent).catch(() => {});
   }
 }
 
@@ -5222,6 +5339,8 @@ function renderQuote() {
 }
 
 async function resetQuote() {
+  quoteContextVersion += 1;
+  lastSavedQuoteSnapshot = null;
   try {
     await startFreshQuoteSequence();
   } catch {
@@ -5316,7 +5435,7 @@ function renderHistoryResults(records) {
   });
 }
 
-async function fetchHistory(query = elements.historySearch.value.trim()) {
+async function fetchHistory(query = elements.historySearch.value.trim(), { loadMatch = true, isCurrent = () => true } = {}) {
   if (!isLocalServerAvailable()) {
     setHistoryStatus("El historial se activa al abrir el cotizador desde el servidor local.", "error");
     clearHistoryResults();
@@ -5330,11 +5449,12 @@ async function fetchHistory(query = elements.historySearch.value.trim()) {
       method: "GET",
       headers: {}
     });
+    if (!isCurrent()) return;
     const records = result.records || [];
     renderHistoryResults(records);
 
     const searchedNumber = String(query || "").trim().match(/^\d+/)?.[0] || "";
-    if (searchedNumber) {
+    if (loadMatch && searchedNumber) {
       const exactMatches = records.filter((record) => {
         const quoteNumber = String(record.quoteNumber || "");
         const quoteCodeValue = String(record.quoteCode || "");
@@ -5346,6 +5466,7 @@ async function fetchHistory(query = elements.historySearch.value.trim()) {
       }
     }
   } catch (error) {
+    if (!isCurrent()) return;
     setHistoryStatus(error.message, "error");
     clearHistoryResults();
   }
@@ -5386,6 +5507,8 @@ function manualExtraIdsFromQuoteData(data) {
 }
 
 function applyQuoteData(data) {
+  quoteContextVersion += 1;
+  lastSavedQuoteSnapshot = null;
   const savedNumber = parseStoredNumber(data.quoteNumber);
   if (savedNumber) currentQuoteNumber = savedNumber;
   currentQuoteDate = data.quoteDate || todayIso();

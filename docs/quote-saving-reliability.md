@@ -34,3 +34,21 @@ Validación final local: 1384 pruebas generales, 1383 aprobadas y una omisión o
 ## Límites
 
 La auditoría no identificó la causa exacta del incidente en producción. El código corrige el defecto reproducido. Para certificar la publicación hay que comprobar el commit activo, disponibilidad, logs y un guardado de prueba acordado en la web. No afirmar que esa verificación está hecha si la conexión a Render o al sitio permanece bloqueada.
+
+## Segunda corrección: la copia local no bloquea el guardado web
+
+La ruta anterior mantenía deshabilitado Guardar hasta terminar también la copia del PDF y del editable JSON a la computadora. Esa fase esperaba permisos, almacenamiento del navegador, descarga y escritura sin límite. Se reprodujo con la función real: la API confirmaba el guardado, pero una copia local pendiente impedía liberar el botón y refrescar Historial.
+
+- Guardar muestra «Guardando…» únicamente durante la preparación y confirmación web. Al recibir una confirmación válida conserva las acciones del registro, actualiza Historial sin cargar otra cotización y libera el botón.
+- La copia automática ocurre después, solo en una carpeta que ya tenga permiso. La selección o autorización de carpeta se inicia mediante «Guardar en computadora». Su fallo no cambia el resultado del guardado web.
+- Cada copia dispone de 30 segundos. Aborta la descarga, solicita abortar las escrituras abiertas y comprueba su vigencia tras cada espera. Informa por separado que la cotización está guardada en la web y que la copia local está pendiente o incompleta. Si solo se confirmó el PDF, no anuncia que el JSON se guardó.
+- «Guardar en computadora» reintenta la descarga/copia del registro guardado, sin repetir POST ni PUT. Una copia cuyo cierre de archivo sigue pendiente mantiene la exclusión de ese archivo hasta que termine; el navegador no garantiza cancelar un cierre ya iniciado. No se anuncia una copia completa al vencer el plazo.
+- Se captura una versión coherente de los datos, el nombre y el HTML antes de esperar las imágenes. El ID de edición se conserva durante la operación. Un primer guardado exitoso permite actualizar ese mismo registro; doble clic y repetición sin cambios no generan otro guardado.
+- Las respuestas antiguas no sustituyen el formulario de otra cotización ni los mensajes de una operación nueva. Las ediciones posteriores a la versión enviada permanecen visibles y se avisa que siguen pendientes de guardar.
+- Los lotes también liberan sus controles tras la confirmación web y conservan su estado guardado aunque falle una copia local.
+
+`test/quote-local-copy-reliability.test.cjs` ejecuta las funciones reales con límites de navegador, red y disco simulados. Cubre 26 casos de esperas detenidas, resultados tardíos, reintento, edición, duplicación, respuesta web inválida, copia parcial y lotes. Junto a los siete casos anteriores de imágenes/API, pasan 33 pruebas dirigidas.
+
+Validación de la versión final: 1410 pruebas generales, 1409 aprobadas y una omisión opcional, cero fallos. Luxury Travel: 51 aprobadas. Las pruebas y datos de integración usan exclusivamente un servidor local y cuentas sintéticas; no se crean ni modifican cotizaciones de clientes para validar este cambio.
+
+En el navegador del entorno aislado se confirmó un guardado, la aparición del registro en Historial y el botón Guardar habilitado con el mensaje de copia local pendiente. La integración con el servidor real verificó creación HTTP 201, actualización HTTP 200 con el mismo ID y un solo registro, descarga del PDF HTTP 200 y rechazo de duplicado HTTP 409. Se extrajo el texto del PDF actualizado y se verificaron la nueva descripción y el total.
