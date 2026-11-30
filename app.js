@@ -2807,56 +2807,78 @@ function blobToDataUri(blob) {
   });
 }
 
+function pdfImagePng(image) {
+  const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
+  if (!width || !height) throw new Error("La imagen no tiene dimensiones válidas.");
+  const canvas = document.createElement("canvas");
+  // Bound large mounting photographs without stretching or upscaling logos.
+  const scale = Math.min(1, 1280 / Math.max(width, height));
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  const data = canvas.toDataURL("image/png");
+  if (!data.startsWith("data:image/png")) throw new Error("No se pudo convertir la imagen a PNG.");
+  return data;
+}
+
 async function imageToDataUri(img) {
   const source = img.currentSrc || img.src || img.getAttribute("src") || "";
   if (!source || source.startsWith("data:")) return source;
-
-  if (!pdfImageDataUriCache.has(source)) {
-    pdfImageDataUriCache.set(
-      source,
-      (async () => {
-        try {
-          const response = await fetch(source);
-          if (response.ok) return blobToDataUri(await response.blob());
-        } catch {
-          // Local file pages can block fetch; canvas below is the fallback.
-        }
-
-        try {
-          if (img.complete && img.naturalWidth) {
-            const canvas = document.createElement("canvas");
-            canvas.width = img.naturalWidth;
-            canvas.height = img.naturalHeight;
-            canvas.getContext("2d").drawImage(img, 0, 0);
-            return canvas.toDataURL("image/png");
-          }
-        } catch {
-          // Keep the original source if neither conversion route is available.
-        }
-
-        return source;
-      })()
-    );
+  const failureMessage = "No se pudo preparar una imagen del PDF. La cotización sigue abierta; revise la conexión y vuelva a guardar.";
+  // Already displayed images require no second network download.
+  if (img.complete && img.naturalWidth) {
+    try { const png = pdfImagePng(img); pdfImageDataUriCache.set(source, png); return png; }
+    catch (_) { /* Cross-origin canvases may require the bounded fetch below. */ }
   }
-
-  return pdfImageDataUriCache.get(source);
+  if (pdfImageDataUriCache.has(source)) {
+    try { return await pdfImageDataUriCache.get(source); }
+    catch (_) { throw new Error(failureMessage); }
+  }
+  const controller = new AbortController();
+  let timer;
+  const pending = Promise.race([
+    (async () => {
+      const response = await fetch(source, { signal: controller.signal });
+      if (!response.ok) throw new Error("No se pudo descargar la imagen.");
+      const blob = await response.blob();
+      if (typeof createImageBitmap !== "function") return blobToDataUri(blob);
+      const bitmap = await createImageBitmap(blob);
+      try { return pdfImagePng(bitmap); } finally { bitmap.close(); }
+    })(),
+    new Promise((_, reject) => { timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("La imagen tardó demasiado en cargar."));
+    }, 8000); })
+  ]);
+  pdfImageDataUriCache.set(source, pending);
+  try {
+    const png = await pending;
+    if (pdfImageDataUriCache.get(source) === pending) pdfImageDataUriCache.set(source, png);
+    return png;
+  } catch (_) {
+    if (pdfImageDataUriCache.get(source) === pending) pdfImageDataUriCache.delete(source);
+    if (img.complete && img.naturalWidth) {
+      try { return pdfImagePng(img); } catch (_) { /* Keep the original form for a retry. */ }
+    }
+    throw new Error(failureMessage);
+  } finally { clearTimeout(timer); }
 }
 
 function warmPdfAssets() {
   readCssText();
-  const images = [...document.querySelectorAll("#quoteDocument img")];
+  const images = [...document.querySelectorAll("#quoteDocument img")].filter(image => !image.closest(".quote-page.is-hidden"));
   Promise.all(images.map((image) => imageToDataUri(image))).catch(() => {});
 }
 
 async function buildPdfHtml() {
   const quoteClone = document.querySelector("#quoteDocument").cloneNode(true);
-  const originalImages = [...document.querySelectorAll("#quoteDocument img")];
+  quoteClone.querySelectorAll(".quote-page.is-hidden").forEach(page => page.remove());
+  const originalImages = [...document.querySelectorAll("#quoteDocument img")].filter(image => !image.closest(".quote-page.is-hidden"));
   const clonedImages = [...quoteClone.querySelectorAll("img")];
   const imageSources = await Promise.all(originalImages.map((image) => imageToDataUri(image)));
   clonedImages.forEach((image, index) => {
     if (imageSources[index]) image.src = imageSources[index];
   });
-  quoteClone.querySelectorAll(".quote-page.is-hidden").forEach((page) => page.remove());
 
   return `<!doctype html>
 <html lang="es">
@@ -2970,7 +2992,13 @@ function isLocalServerAvailable() {
 }
 
 async function readApiJson(response) {
-  const data = await response.json().catch(() => ({}));
+  let data;
+  try { data = await response.json(); }
+  catch (_) {
+    if (response.status === 401) showLogin("Inicie sesión para continuar.");
+    throw new Error(`El servidor devolvió una respuesta inválida (HTTP ${response.status}). Si estaba guardando, revise Historial antes de repetir la operación.`);
+  }
+  if (!data || typeof data !== "object") throw new Error("El servidor devolvió una respuesta incompleta.");
   if (!response.ok) {
     if (response.status === 401) showLogin("Inicie sesión para continuar.");
     const detail = Array.isArray(data.detail)
@@ -2986,6 +3014,7 @@ async function apiRequest(path, options = {}) {
     throw new Error("Abra el cotizador con la app local o ejecute node server.js para guardar y buscar historial.");
   }
 
+  const { timeoutMs = 90000, signal: callerSignal, ...fetchOptions } = options;
   const headers = { ...(options.headers || {}) };
   const hasBody =
     Object.prototype.hasOwnProperty.call(options, "body") &&
@@ -2994,8 +3023,19 @@ async function apiRequest(path, options = {}) {
   const hasContentType = Object.keys(headers).some((key) => key.toLowerCase() === "content-type");
   if (hasBody && !hasContentType) headers["Content-Type"] = "application/json";
 
-  const response = await fetch(path, { ...options, headers });
-  return readApiJson(response);
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  callerSignal?.addEventListener("abort", cancel, { once: true });
+  if (callerSignal?.aborted) cancel();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  try {
+    const response = await fetch(path, { ...fetchOptions, headers, signal: controller.signal });
+    return await readApiJson(response);
+  } catch (error) {
+    if (timedOut) throw new Error("El servidor tardó demasiado. Verifique en Historial si la operación se guardó antes de repetirla; sus datos siguen en el formulario.");
+    throw error;
+  } finally { clearTimeout(timer); callerSignal?.removeEventListener("abort", cancel); }
 }
 
 function setActivePage(page) {
@@ -3786,10 +3826,12 @@ async function saveBatchQuotes() {
     setBatchStatus("Guardando cotizaciones y actualizando correlativos...");
     const result = await apiRequest("/api/cotizaciones/lote", {
       method: "POST",
+      timeoutMs: 180000,
       body: JSON.stringify({ quotes })
     });
 
-    batchState.results = (result.quotes || []).map((savedResult, index) => ({
+    if (!Array.isArray(result.quotes) || result.quotes.length !== quotes.length || result.quotes.some(saved => !saved.id || !saved.fileName || !saved.pdfUrl)) throw new Error("La confirmación del lote está incompleta. Revise Historial antes de repetir el guardado.");
+    batchState.results = result.quotes.map((savedResult, index) => ({
       ...savedResult,
       quoteData: batchState.drafts[index]?.data || null,
       clientName: batchState.drafts[index]?.data.clientName || "",
@@ -3873,6 +3915,7 @@ async function saveQuoteToFolder() {
       method: isEditing ? "PUT" : "POST",
       body: JSON.stringify(payload)
     });
+    if (!result.id || !result.fileName || !result.pdfUrl) throw new Error("No se recibió la confirmación completa del guardado. Revise Historial antes de repetirlo; la cotización sigue abierta.");
     setDriveStatus(
       `${isEditing ? "Actualizado" : "Guardado"}: ${result.fileName} en ${result.folder || "cotizaciones-generadas"}`,
       "success"
