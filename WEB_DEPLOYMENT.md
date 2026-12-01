@@ -63,7 +63,12 @@ servicio. Cancelar no modifica el catálogo ni el inventario.
 El Excel debe incluir `Cantidad` y `Descripción` (o `Equipo`). También reconoce
 `Servicio`, `Categoría` y `Observaciones`. Sin columna de servicio, cada hoja
 forma un servicio; los bloques `Servicio: Nombre` permiten varios cuadros por
-hoja. Los PDF deben tener texto seleccionable y encabezados de tabla legibles.
+hoja. Se revisan todas las hojas; ninguna se excluye por llamarse Inventario.
+Esto guarda cuadros de servicio y nunca actualiza existencias de Contabilidad.
+Los PDF digitales se leen por su texto y posición. Los PDF escaneados utilizan
+el OCR local instalado en Docker (Poppler y Tesseract en español e inglés).
+Los fragmentos que el OCR no puede reconocer con suficiente claridad bloquean
+el guardado; no se completan cantidades con otros archivos ni con el inventario.
 Se conservan todas las cantidades cero, notas, encabezados y celdas adicionales.
 Una cantidad o fórmula que no pueda interpretarse bloquea el guardado y se
 muestra para corregir el archivo, sin completar información con otros libros.
@@ -73,6 +78,14 @@ Una nueva versión con el mismo nombre de archivo reemplaza por completo los
 servicios importados desde ese libro y conserva los otros libros. Los equipos
 del archivo conservan su descripción aunque aún no existan en Contabilidad;
 su disponibilidad se consulta en ese módulo.
+
+`Exportar Excel editable`, junto al importador de tipos de servicio, descarga los
+cuadros vigentes en `.xlsx`, con una hoja por cuadro. Conserva cantidades en cero,
+categorías, encabezados, observaciones y celdas adicionales. Los extras y las
+variantes de audio se identifican como cuadros separados para que las opciones
+alternativas no se sumen como equipo principal al volver a importar el archivo.
+La descarga requiere la sesión y los permisos de lectura del módulo; no escribe
+en el catálogo, no reserva equipo ni registra movimientos de inventario.
 
 El catálogo y las categorías se guardan en
 `COTIZADOR_DATA_DIR/catalogo-requerimiento-equipo.json`. Los originales y sus

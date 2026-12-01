@@ -34,7 +34,7 @@ test('each current worksheet suggests its own category without mixing the parall
 test('worksheet preview exposes all sheets, individual tables, bulk controls, literal zero and escaped source labels', () => {
   const p = preview(); p.services[3].sourceSheet = 'Estructuras <actual>';
   const html = ui.renderPreview(p, ui.draftFor(p, groups), groups);
-  assert.match(html, /3 hojas · 4 servicios/);
+  assert.match(html, /3 hojas · 4 cuadros de servicio/);
   assert.match(html, /Hoja: Audio · 2 cuadros/);
   assert.match(html, /data-import-apply-sheet="0"/);
   assert.match(html, /equipmentImportSheetCategory2/);

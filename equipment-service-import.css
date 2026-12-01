@@ -11,6 +11,10 @@
   color: #475569;
 }
 
+#equipmentServiceImportStatus[data-error="true"] {
+  color: #991b1b;
+}
+
 .equipment-service-import-dialog {
   width: min(1040px, calc(100vw - 36px));
   max-width: none;

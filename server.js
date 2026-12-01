@@ -9,6 +9,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
 const { parseInventoryFile } = require("./warehouse-import.cjs");
 const { parseServiceFile, verifyServiceImport } = require("./equipment-service-import.cjs");
+const { exportServiceWorkbook } = require("./equipment-service-export.cjs");
 const { applyStockIngress, prepareWarehouseSave, nextWarehouseTimestamp } = require("./warehouse-ledger.cjs");
 const { createEquipmentEventStore, calculateEquipmentAvailability, normalizeEvent, effectiveEquipmentProcurementChoice, resolveEquipmentPurchasedLine } = require("./equipment-event-store.cjs");
 const EquipmentIdentity = require("./equipment-identity.js");
@@ -58,7 +59,7 @@ const equipmentCatalogOverridesBackupPath = path.join(dataDir, "catalogo-requeri
 const equipmentServiceSourcesDir = path.join(dataDir, "fuentes-requerimiento-equipo");
 const maxBodyBytes = 100 * 1024 * 1024;
 const quoteSequenceStart = 10760n;
-const warehouseAssetVersion = "20261123-selected-transfers-01";
+const warehouseAssetVersion = "20261201-services-reader-01";
 const maxWarehouseImportBytes = 15 * 1024 * 1024;
 let activeWarehouseImports = 0;
 const equipmentServiceImportPreviews = new Map();
@@ -599,6 +600,35 @@ function currentEquipmentImportCatalog(version) {
   return current.baseCatalogVersion === version ? current : emptyEquipmentCatalogOverrides(version);
 }
 
+function currentEquipmentExportCatalog() {
+  const base = currentEquipmentBaseCatalog();
+  const current = currentEquipmentImportCatalog(base.version);
+  const removed = new Set(current.removedServiceIds || []);
+  const services = Object.fromEntries(Object.entries({ ...(base.services || {}), ...(current.services || {}) })
+    .filter(([id]) => !removed.has(id)));
+  const groups = new Map((base.groups || []).map(group => [group.id || equipmentImportSlug(group.label), { ...group }]));
+  for (const [id, group] of Object.entries(current.groups || {})) groups.set(id, { ...group, id });
+  return { version: base.version, services, groups: [...groups.values()] };
+}
+
+async function downloadEquipmentServiceWorkbook(url, response) {
+  try {
+    const requested = url.searchParams.getAll("serviceId");
+    const buffer = await exportServiceWorkbook(currentEquipmentExportCatalog(),
+      requested.length ? { serviceIds: requested } : {});
+    response.writeHead(200, {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Disposition": 'attachment; filename="Tipos de servicio - editable.xlsx"',
+      "Content-Length": buffer.length,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff"
+    });
+    response.end(buffer);
+  } catch (error) {
+    errorResponse(response, error.statusCode || 400, error.message || "No se pudo exportar el Excel de servicios.");
+  }
+}
+
 function equipmentImportBookKey(fileName) {
   return String(fileName || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 }
@@ -631,7 +661,7 @@ async function previewEquipmentServiceFile(request, response) {
       if (request.headers["x-service-sheets"]) selectedSheets = JSON.parse(decodeURIComponent(String(request.headers["x-service-sheets"])));
     }
     catch { throw new Error("El nombre del archivo no es válido."); }
-    if (!/\.(xlsx|pdf)$/i.test(fileName) || fileName.length > 250) throw new Error("Seleccione un archivo Excel .xlsx o PDF con texto.");
+    if (!/\.(xlsx|pdf)$/i.test(fileName) || fileName.length > 250) throw new Error("Seleccione un archivo Excel .xlsx o PDF.");
     if (Number(request.headers["content-length"] || 0) > maxWarehouseImportBytes) {
       errorResponse(response, 413, "El archivo supera el límite de 15 MB.");
       return;
@@ -649,7 +679,8 @@ async function previewEquipmentServiceFile(request, response) {
     if (!size) throw new Error("El archivo está vacío.");
     const buffer = Buffer.concat(chunks);
     const preview = await parseServiceFile(buffer, {
-      fileName, mimeType: String(request.headers["content-type"] || "").split(";")[0], selectedSheets
+      fileName, mimeType: String(request.headers["content-type"] || "").split(";")[0], selectedSheets,
+      preserveCellNotes: true, excludeInventorySheets: false, enableOcr: true
     });
     const base = currentEquipmentBaseCatalog();
     const current = currentEquipmentImportCatalog(base.version);
@@ -4335,6 +4366,12 @@ async function handleRequest(request, response) {
     if (request.method === "GET" && url.pathname === "/api/cuadros-equipo/catalogo") {
       if (!requireAuth(request, response)) return;
       jsonResponse(response, 200, readEquipmentCatalogOverridesForVersion(url.searchParams.get("baseVersion")));
+      return;
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/cuadros-equipo/exportar-servicios.xlsx") {
+      if (!requireAuth(request, response)) return;
+      await downloadEquipmentServiceWorkbook(url, response);
       return;
     }
 

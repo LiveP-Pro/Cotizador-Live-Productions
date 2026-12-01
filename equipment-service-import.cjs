@@ -1,7 +1,10 @@
 const crypto = require("node:crypto");
+const path = require("node:path");
+const { createRequire } = require("node:module");
 const ExcelJS = require("exceljs");
 const unzipper = require("unzipper");
 const { normalizeXlsxNamespaces } = require("./warehouse-xlsx-normalize.cjs");
+const { SaxesParser } = createRequire(require.resolve("exceljs"))("saxes");
 
 const LIMITS = { fileBytes: 15 * 1024 * 1024, expandedBytes: 100 * 1024 * 1024,
   zipEntries: 2000, pages: 100, rows: 10000, cells: 100000, pageTextItems: 10000 };
@@ -44,7 +47,64 @@ function displayedCell(cell) {
   return value.text ?? cell.text ?? "";
 }
 
-async function loadWorkbook(buffer) {
+async function restoreEmptyCellNotes(workbook, buffer) {
+  const archive = await unzipper.Open.buffer(buffer);
+  const files = new Map(archive.files.map((entry) => [entry.path, entry]));
+  const parse = async (name, open, text = () => {}, close = () => {}) => {
+    const entry = files.get(name);
+    if (!entry) return;
+    const parser = new SaxesParser({ xmlns: true });
+    parser.on("opentag", (tag) => open(tag.local, Object.fromEntries(Object.values(tag.attributes).map((attribute) => [attribute.name, attribute.value]))));
+    parser.on("text", text);
+    parser.on("cdata", text);
+    parser.on("closetag", (tag) => close(tag.local));
+    parser.on("error", (error) => { throw error; });
+    parser.write((await entry.buffer()).toString("utf8")).close();
+  };
+  const relationships = async (name) => {
+    const result = [];
+    await parse(name, (tag, attributes) => { if (tag === "Relationship") result.push(attributes); });
+    return result;
+  };
+  const resolve = (owner, target) => {
+    const resolved = path.posix.normalize(target.startsWith("/") ? target.slice(1) : path.posix.join(path.posix.dirname(owner), target));
+    if (!resolved.startsWith("xl/") || !files.has(resolved)) throw invalid("No se pueden verificar las relaciones de comentarios del Excel.");
+    return resolved;
+  };
+  const sheets = [];
+  await parse("xl/workbook.xml", (tag, attributes) => { if (tag === "sheet") sheets.push(attributes); });
+  const workbookRelations = await relationships("xl/_rels/workbook.xml.rels");
+  for (const source of sheets) {
+    const sheet = workbook.getWorksheet(source.name);
+    const relationship = workbookRelations.find((entry) => entry.Id === source["r:id"] && entry.TargetMode !== "External");
+    if (!sheet || !relationship) continue;
+    const sheetPath = resolve("xl/workbook.xml", relationship.Target);
+    const relationsPath = path.posix.join(path.posix.dirname(sheetPath), "_rels", path.posix.basename(sheetPath) + ".rels");
+    for (const relation of await relationships(relationsPath)) {
+      if (!/\/comments$/.test(relation.Type || "") || relation.TargetMode === "External") continue;
+      const commentsPath = resolve(sheetPath, relation.Target);
+      let address = "", note = null, inText = false, segment = "";
+      await parse(commentsPath, (tag, attributes) => {
+        if (tag === "comment") { address = attributes.ref || ""; note = { texts: [] }; }
+        if (tag === "t" && note) { inText = true; segment = ""; }
+      }, (value) => { if (inText) segment += value; }, (tag) => {
+        if (tag === "t" && note) { note.texts.push({ text: segment }); inText = false; }
+        if (tag !== "comment") return;
+        const coordinate = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(address);
+        const column = coordinate?.[1].split("").reduce((sum, letter) => sum * 26 + letter.charCodeAt(0) - 64, 0);
+        if (!coordinate || column > 16384 || Number(coordinate[2]) > 1048576) throw invalid("El Excel contiene una referencia de comentario inválida.");
+        if (Number(coordinate[2]) > LIMITS.rows) throw invalid("El Excel contiene comentarios fuera del límite de 10,000 filas. Divida el libro en archivos más pequeños.");
+        const cell = sheet.getCell(address);
+        // ExcelJS already preserves notes attached to existing cells. Only
+        // restore the valid OOXML comments it drops for absent/empty cells.
+        if (!cell.note) cell.note = note;
+        note = null;
+      });
+    }
+  }
+}
+
+async function loadWorkbook(buffer, { preserveCellNotes = false } = {}) {
   try {
     const archive = await unzipper.Open.buffer(buffer);
     if (archive.files.length > LIMITS.zipEntries || archive.files.reduce((sum, entry) => sum + entry.uncompressedSize, 0) > LIMITS.expandedBytes) {
@@ -63,7 +123,9 @@ async function loadWorkbook(buffer) {
       });
     }
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(await normalizeXlsxNamespaces(buffer, { maxExpandedBytes: LIMITS.expandedBytes, maxEntries: LIMITS.zipEntries }));
+    const normalized = await normalizeXlsxNamespaces(buffer, { maxExpandedBytes: LIMITS.expandedBytes, maxEntries: LIMITS.zipEntries });
+    await workbook.xlsx.load(normalized);
+    if (preserveCellNotes && archive.files.some((entry) => /(?:^|\/)comments[^/]*\.xml$/.test(entry.path))) await restoreEmptyCellNotes(workbook, normalized);
     return workbook;
   } catch (error) {
     if (error.code === "EQUIPMENT_SERVICE_IMPORT_INVALID") throw error;
@@ -227,6 +289,116 @@ function inferExcelLayouts(sourceRows) {
   });
 }
 
+// PDF geometry is used only by service import. Event import consumes the
+// unmodified source rows and retains its own event/metadata boundaries.
+function inferPdfServiceLayouts(sourceRows, documentLines = []) {
+  // Shared PDF reading aligns data to the most recent header, including across
+  // pages. Titles preceding a changed layout need their literal x positions.
+  const physical = new Map(documentLines.map((line) => [line.cells[0]?.ref, line.columns]));
+  const physicalColumns = (row) => physical.get(row.cells[0]?.ref) || row.columns || row.cells;
+  const pages = new Map(), pageLayouts = new Map();
+  for (const row of sourceRows) {
+    const page = row.cells[0]?.page;
+    if (!pages.has(page)) pages.set(page, []);
+    pages.get(page).push(row);
+  }
+  const parallelLayout = (pageRows) => {
+    for (const header of pageRows) {
+      if (header.referenceOnly) continue;
+      if ((header.columns || []).some((cell) => quantity(cell.value) !== null)) continue;
+      const primary = (header.columns || []).filter((cell) => ["quantity", "description"].includes(field(cell.value)));
+      if (primary.length < 4 || primary.length % 2) continue;
+      const pairs = [];
+      for (let index = 0; index < primary.length; index += 2) {
+        const pair = primary.slice(index, index + 2);
+        if (new Set(pair.map((cell) => field(cell.value))).size !== 2) { pairs.length = 0; break; }
+        pairs.push(pair);
+      }
+      if (pairs.length < 2) continue;
+      const starts = pairs.map((pair) => Math.min(...pair.map((cell) => cell.column)));
+      const title = pageRows.filter((row) => !row.referenceOnly && row.order < header.order).findLast((row) => {
+        const names = starts.map((start, index) => physicalColumns(row).filter((cell) => cell.column >= start && cell.column < (starts[index + 1] ?? Infinity)));
+        return names.every((cells) => cells.length === 1 && clean(cells[0].value) && quantity(cells[0].value) === null
+          && !field(cells[0].value) && !/^(?:nota|notas|observacion|observaciones|comentario)\s*:/i.test(key(cells[0].value)))
+          && new Set(names.map((cells) => key(cells[0].value))).size === pairs.length;
+      });
+      if (!title) continue;
+      const names = starts.map((start, index) => physicalColumns(title).find((cell) => cell.column >= start && cell.column < (starts[index + 1] ?? Infinity))?.value);
+      return { starts, titleOrder: title.order, signature: JSON.stringify([starts, names.map(key)]) };
+    }
+    return null;
+  };
+  const rows = [];
+  let run = 0, previousLayout = null;
+  for (const [page, pageRows] of pages) {
+    const referencesOnly = pageRows.every((row) => row.referenceOnly);
+    const originalLayout = referencesOnly ? pageLayouts.get(pageRows[0]?.duplicatePageOf) || previousLayout : null;
+    const parallel = referencesOnly ? originalLayout?.parallel : parallelLayout(pageRows);
+    let layout;
+    if (originalLayout) layout = originalLayout;
+    else if (parallel) {
+      const continuation = previousLayout?.parallel?.signature === parallel.signature;
+      layout = { run: continuation ? previousLayout.run : ++run, parallel };
+    } else layout = { run: previousLayout && !previousLayout.parallel ? previousLayout.run : ++run, parallel: null };
+    pageLayouts.set(page, layout);
+    if (!referencesOnly) previousLayout = layout;
+    if (!parallel) {
+      rows.push(...pageRows.map((row) => ({ ...row, sourceGroupId: `pdf:vertical:${layout.run}` })));
+      continue;
+    }
+    // A parallel page's anchors must never partition a different page's
+    // full-width table. Only an identical titled layout can continue its blocks.
+    rows.push(...parallel.starts.flatMap((start, index) => pageRows.flatMap((row) => {
+      const left = index ? start : -Infinity, right = parallel.starts[index + 1] ?? Infinity;
+      const cells = row.cells.filter((cell) => cell.x >= left && cell.x < right);
+      if (!cells.length) return [];
+      const refs = new Set(cells.map((cell) => cell.ref));
+      const columns = (row.order === parallel.titleOrder ? physicalColumns(row) : row.columns || []).filter((cell) => (cell.refs || [cell.ref]).some((ref) => refs.has(ref)));
+      return [{ ...row, cells, columns, sourceGroupId: `pdf:parallel:${layout.run}:block:${index + 1}`,
+        ...(row.order === parallel.titleOrder && !row.referenceOnly ? { inferredServiceTitle: directive(columns, "service") || clean(columns[0]?.value) } : {}) }];
+    })));
+  }
+  const groups = new Map();
+  for (const row of rows) {
+    const id = row.sourceGroupId || row.location;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(row);
+  }
+  return [...groups].flatMap(([groupId, group]) => {
+    const following = new Array(group.length);
+    let upcoming = null;
+    for (let index = group.length - 1; index >= 0; index--) {
+      following[index] = upcoming;
+      if (!group[index].referenceOnly) upcoming = group[index];
+    }
+    let segment = 1, dataSeen = false, titleName = "", previous = null;
+    return group.map((row, index) => {
+      if (row.referenceOnly) return { ...row, sourceGroupId: `${groupId}:table:${segment}` };
+      const cells = row.columns || row.cells;
+      const numeric = cells.some((cell) => quantity(cell.value) !== null);
+      const declared = !numeric && directive(cells, "service");
+      const next = following[index];
+      const single = cells.length === 1 ? cells[0] : null;
+      const nextHeader = next && detectHeader(next.columns || next.cells);
+      const samePage = previous?.cells[0]?.page === row.cells[0]?.page;
+      const gap = samePage ? previous.cells[0].y - row.cells[0].y : Infinity;
+      previous = row;
+      const plain = !declared && !numeric && single && clean(single.value) && !field(single.value) && !directive(cells, "category")
+        && !/^(?:nota|notas|observacion|observaciones|comentario)\s*:/i.test(key(single.value))
+        && nextHeader && !nextHeader.duplicates.length
+        && (!dataSeen && !titleName || dataSeen && gap >= 30);
+      const name = declared || row.inferredServiceTitle || (plain ? clean(single.value) : "");
+      // A repeated page title is continuation, not another service demand.
+      const startsTable = name && dataSeen && (declared || samePage || key(name) !== key(titleName));
+      if (startsTable) { segment++; dataSeen = false; }
+      if (name) titleName = name;
+      if (numeric) dataSeen = true;
+      return { ...row, sourceGroupId: `${groupId}:table:${segment}`,
+        ...(plain ? { inferredServiceTitle: clean(single.value) } : {}) };
+    });
+  });
+}
+
 function buildServices(sourceRows, warnings, blockers, { preserveExcelDescriptions = false } = {}) {
   const services = [];
   const servicesByName = new Map();
@@ -267,13 +439,13 @@ function buildServices(sourceRows, warnings, blockers, { preserveExcelDescriptio
     const itemDescription = type === "item" && preserveExcelDescriptions ? String(description ?? "") : clean(description);
     const row = { type, quantity: count, description: itemDescription, sourceRefs: sourceRow.cells.map((cell) => cell.ref),
       cells: clone(sourceRow.cells), sourceOrder: sourceRow.order, sourceLocation: sourceRow.sourceLocation,
-      sectionTitle: target.title, ...extra };
+      sectionTitle: target.title, ...(type === "reference" ? { referenceOnly: true } : {}), ...extra };
     if (type === "item") {
       row.itemIndex = target.items.length;
       target.items.push([count, itemDescription]);
     } else {
       row.displayGroups = extra.displayGroups || (sourceRow.columns || sourceRow.cells).map((cell) => cell.refs || [cell.ref]);
-      target.notes.push(clean(description));
+      if (type !== "reference") target.notes.push(clean(description));
     }
     target.rows.push(row);
     service.sourceRefs.push(...row.sourceRefs);
@@ -293,6 +465,12 @@ function buildServices(sourceRows, warnings, blockers, { preserveExcelDescriptio
       service = null; section = null; table = null; category = "Equipo"; inferredName = "";
     }
     if (sourceRow.inferredTable && (!table || table.inferred)) table = sourceRow.inferredTable;
+    if (sourceRow.referenceOnly) {
+      const reference = { ...sourceRow, kind: "reference" };
+      if (!service) pending.push(reference);
+      else append(reference, "reference", reference.cells.map((cell) => String(cell.value ?? "")).join(" | "), null, { referenceOnly: true });
+      continue;
+    }
     const cells = sourceRow.columns || sourceRow.cells;
     const values = new Map(cells.map((cell) => [cell.column, cell.value]));
     const rawCount = table ? values.get(table.columns.quantity) : undefined;
@@ -386,7 +564,7 @@ function buildServices(sourceRows, warnings, blockers, { preserveExcelDescriptio
 }
 
 async function readExcel(buffer, { preserveCellNotes = false, selectedSheets, excludeInventorySheets = false } = {}) {
-  const workbook = await loadWorkbook(buffer);
+  const workbook = await loadWorkbook(buffer, { preserveCellNotes });
   const worksheets = workbook.worksheets.map((sheet) => sheet.name);
   if (selectedSheets !== undefined && (!Array.isArray(selectedSheets) || !selectedSheets.length
     || selectedSheets.length > 100 || selectedSheets.some((name) => typeof name !== "string" || !worksheets.includes(name))
@@ -403,7 +581,7 @@ async function readExcel(buffer, { preserveCellNotes = false, selectedSheets, ex
   let rowCount = 0, scannedCells = 0;
   for (const sheet of workbook.worksheets) {
     if (!selected.includes(sheet.name)) continue;
-    sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    sheet.eachRow({ includeEmpty: preserveCellNotes }, (row, rowNumber) => {
       if (++rowCount > LIMITS.rows) throw invalid("El Excel supera el límite de 10,000 filas.");
       const cells = [];
       row.eachCell({ includeEmpty: preserveCellNotes }, (cell, column) => {
@@ -675,7 +853,7 @@ function verifyServiceImport(preview) {
         let previousCellPosition = -1;
         if (row.type === "unresolved") blockers.push(`${row.sourceLocation || "Fila"}: información sin resolver.`);
         if (row.type === "item") itemRows.push(row);
-        generatedNotes.push(...(row.type === "item" ? row.notes || [] : [row.description]));
+        generatedNotes.push(...(row.type === "reference" ? [] : row.type === "item" ? row.notes || [] : [row.description]));
         if (row.sectionTitle !== section.title) blockers.push(`${row.sourceLocation || "Fila"}: cambió la categoría de la fuente.`);
         for (const cell of row.cells || []) {
           if (represented.has(cell.ref)) duplicateRefs.push(cell.ref);
@@ -747,9 +925,14 @@ async function readSourceFile(buffer, { fileName = "servicios", mimeType = "", p
 }
 
 async function parseServiceFile(buffer, options = {}) {
-  const data = await readSourceFile(buffer, { ...options, excludeInventorySheets: options.excludeInventorySheets !== false });
+  const data = await readSourceFile(buffer, { ...options,
+    preserveCellNotes: options.preserveCellNotes !== false,
+    excludeInventorySheets: options.excludeInventorySheets === true });
   const warnings = [];
-  const services = buildServices(data.sourceRows, warnings, data.blockers, { preserveExcelDescriptions: data.source.format === "xlsx" });
+  const repeatedPages = new Map((data.duplicatePages || []).map((entry) => [entry.page, entry.duplicateOf]));
+  const sourceRows = data.source.format === "pdf" ? inferPdfServiceLayouts(data.sourceRows.map((row) => repeatedPages.has(row.cells[0]?.page)
+    ? { ...row, referenceOnly: true, duplicatePageOf: repeatedPages.get(row.cells[0]?.page) } : row), data.documentLines) : data.sourceRows;
+  const services = buildServices(sourceRows, warnings, data.blockers, { preserveExcelDescriptions: data.source.format === "xlsx" });
   const tableIndices = new Map();
   for (const service of services) {
     if (!service.sourceSheet) continue;
@@ -757,8 +940,11 @@ async function parseServiceFile(buffer, options = {}) {
     tableIndices.set(service.sourceSheet, index);
     service.sourceTableIndex = index;
   }
-  if (data.excludedSheets?.length) warnings.push(`Hojas no incluidas en esta revisión: ${data.excludedSheets.join(", ")}. El inventario se importa por separado en Contabilidad de Equipo.`);
-  const preview = { source: data.source, services, warnings, sourceCells: data.sourceCells, documentLines: data.documentLines, blockers: data.blockers };
+  if (data.excludedSheets?.length) warnings.push(`Hojas no incluidas por la selección solicitada: ${data.excludedSheets.join(", ")}.`);
+  if (data.source.ocrPages?.length) warnings.push("El PDF contiene páginas leídas mediante OCR. Compare visualmente todos los cuadros con el original antes de guardar; la comparación automática conserva el texto reconocido, no certifica la imagen original.");
+  if (data.duplicatePages?.length) warnings.push(`Se conservaron ${data.duplicatePages.length} páginas idénticas como referencia del archivo, sin duplicar sus cuadros ni cantidades.`);
+  const preview = { source: data.source, services, warnings, sourceCells: data.sourceCells, documentLines: data.documentLines, blockers: data.blockers,
+    ...(data.duplicatePages?.length ? { duplicatePages: data.duplicatePages } : {}) };
   preview.verification = verifyServiceImport(preview);
   return preview;
 }

@@ -8,12 +8,35 @@
 
   const MAX_FILE_SIZE = 15 * 1024 * 1024;
   const NEW_CATEGORY = "__new__";
+  const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  const EXPORT_FILENAME = "servicios-equipo-editable.xlsx";
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const string = (value) => value === undefined || value === null ? "" : String(value);
   const escape = (value) => string(value).replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   })[character]);
   const key = (value) => string(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase().replace(/\s+/g, " ");
+
+  function exportFilename(disposition) {
+    const header = string(disposition);
+    let name = "";
+    const encoded = header.match(/(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i);
+    if (encoded) {
+      try { name = decodeURIComponent(encoded[1].trim().replace(/^"|"$/g, "")); } catch (_) {}
+    }
+    if (!name) {
+      const plain = header.match(/(?:^|;)\s*filename\s*=\s*(?:"([^"\r\n]*)"|([^;\r\n]*))/i);
+      if (plain) name = plain[1] || plain[2] || "";
+    }
+    name = name.split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, "").trim();
+    return name && !/^\.+$/.test(name) && /\.xlsx$/i.test(name) ? name : EXPORT_FILENAME;
+  }
+
+  function accessError(response, action) {
+    if (response.status === 401) return "Su sesión terminó. Inicie sesión nuevamente para " + action + ".";
+    if (response.status === 403) return "Su cuenta no tiene permiso para " + action + ".";
+    return "";
+  }
 
   function sourceSheetFor(preview, service) {
     if (service?.sourceSheet) return string(service.sourceSheet);
@@ -129,11 +152,20 @@
     return typeof value === "object" && value !== null ? JSON.stringify(value) : string(value);
   }
 
+  function cellNote(cell) {
+    return typeof cell?.note === "object" && cell.note !== null ? JSON.stringify(cell.note) : string(cell?.note);
+  }
+
+  function cellContent(cell) {
+    const note = cellNote(cell);
+    return [cellValue(cell), note !== "" ? `Nota de celda: ${note}` : ""].filter((part) => part !== "").join("\n");
+  }
+
   function renderCells(cells) {
     if (!Array.isArray(cells) || !cells.length) return "";
     return `<div class="equipment-service-import-table-wrap"><table class="equipment-service-import-table"><thead><tr><th scope="col">Ubicación</th><th scope="col">Contenido</th></tr></thead><tbody>${cells.map((cell) => {
       const location = cell?.ref || [cell?.sheet, cell?.address || [cell?.row, cell?.column].filter((part) => part !== undefined && part !== null).join(":")].filter(Boolean).join(" · ");
-      return `<tr><td>${escape(location)}</td><td>${escape(cellValue(cell))}</td></tr>`;
+      return `<tr><td>${escape(location)}</td><td>${escape(cellContent(cell))}</td></tr>`;
     }).join("")}</tbody></table></div>`;
   }
 
@@ -141,7 +173,7 @@
     const cells = Array.isArray(preview?.sourceCells) ? preview.sourceCells : [];
     const lines = Array.isArray(preview?.documentLines) ? preview.documentLines : [];
     if (!cells.length && !lines.length) return "";
-    return `<details class="equipment-service-import-source" id="equipmentServiceImportSource"><summary>Ver todo el contenido del archivo (${cells.length ? `${cells.length} celdas` : `${lines.length} líneas`})</summary>${renderCells(cells)}${lines.length ? `<h4>Texto original del PDF</h4><div class="equipment-service-import-table-wrap"><table class="equipment-service-import-table"><thead><tr><th scope="col">Ubicación</th><th scope="col">Contenido</th></tr></thead><tbody>${lines.map((line) => `<tr><td>${escape(line.ref || `Página ${line.page}, línea ${line.line}`)}</td><td>${escape(line.text !== undefined ? line.text : (line.cells || []).map(cellValue).join(" · "))}</td></tr>`).join("")}</tbody></table></div>` : ""}</details>`;
+    return `<details class="equipment-service-import-source" id="equipmentServiceImportSource"><summary>Ver todo el contenido del archivo (${cells.length ? `${cells.length} celdas` : `${lines.length} líneas`})</summary>${renderCells(cells)}${lines.length ? `<h4>Texto original del PDF</h4><div class="equipment-service-import-table-wrap"><table class="equipment-service-import-table"><thead><tr><th scope="col">Ubicación</th><th scope="col">Contenido</th></tr></thead><tbody>${lines.map((line) => `<tr><td>${escape(line.ref || `Página ${line.page}, línea ${line.line}`)}</td><td>${escape(line.text !== undefined ? line.text : (line.cells || []).map(cellContent).join(" · "))}</td></tr>`).join("")}</tbody></table></div>` : ""}</details>`;
   }
 
   function renderNotes(notes) {
@@ -150,15 +182,22 @@
   }
 
   function renderSection(section) {
-    const rows = Array.isArray(section?.rows) && section.rows.length ? section.rows : (section?.items || []).map((item) => ({
+    const rows = (Array.isArray(section?.rows) && section.rows.length ? section.rows : (section?.items || []).map((item) => ({
       type: "item",
       quantity: Array.isArray(item) ? item[0] : item.quantity,
       description: Array.isArray(item) ? item[1] : item.description,
       cells: []
-    }));
+    }))).filter((row) => row.type !== "reference" && row.referenceOnly !== true);
     return `<section class="equipment-service-import-section"><h4>${escape(section?.title || "Cuadro de equipo")}</h4>${rows.length ? `<div class="equipment-service-import-table-wrap"><table class="equipment-service-import-table"><thead><tr><th scope="col" class="equipment-service-import-quantity">Cantidad</th><th scope="col">Descripción, encabezado u observación</th><th scope="col">Otras celdas</th></tr></thead><tbody>${rows.map((row) => {
       const quantity = row.quantity === undefined || row.quantity === null ? "" : row.quantity;
-      const additional = (row.cells || []).filter((cell) => cellValue(cell) !== string(row.description) && !(quantity !== "" && cellValue(cell) === string(quantity))).map(cellValue).join("\n");
+      const additional = (row.cells || []).map((cell) => {
+        const value = cellValue(cell);
+        if (value === string(row.description) || quantity !== "" && value === string(quantity)) {
+          const note = cellNote(cell);
+          return note !== "" ? `${cell.address || cell.ref ? `${cell.address || cell.ref} · ` : ""}Nota de celda: ${note}` : "";
+        }
+        return cellContent(cell);
+      }).filter((part) => part !== "").join("\n");
       return `<tr data-import-row-type="${escape(row.type || "item")}"><td class="equipment-service-import-quantity">${escape(quantity)}</td><td>${escape(row.description)}</td><td>${escape(additional)}</td></tr>`;
     }).join("")}</tbody></table></div>` : ""}${renderNotes(section?.notes)}</section>`;
   }
@@ -204,7 +243,7 @@
       : "";
     const bulk = services.length > 1 ? `<section class="equipment-service-import-bulk"><h3>Usar la misma categoría para todos</h3><div class="equipment-service-import-fields"><label for="equipmentImportBulkCategory">Categoría<select id="equipmentImportBulkCategory">${categoryOptions(groups, "")}</select></label><label for="equipmentImportBulkNewCategory" id="equipmentImportBulkNewCategoryLabel" hidden>Nombre de la nueva categoría<input id="equipmentImportBulkNewCategory" type="text" autocomplete="off" maxlength="160" /></label></div><button id="equipmentImportApplyBulkCategory" type="button">Aplicar a todos</button></section>` : "";
     const updateByName = `<section class="equipment-service-import-notice"><label for="equipmentImportReplaceExisting"><input id="equipmentImportReplaceExisting" type="checkbox"${options.replaceExistingByName === true ? " checked" : ""} /> Actualizar servicios existentes con el mismo nombre y categoría</label><p id="equipmentImportReplacementSummary" role="status">${escape(replacementMessage(preview, selections, options))}</p></section>`;
-    return `<p class="equipment-service-import-summary"><strong>${escape(source.fileName || "Archivo importado")}</strong><br>${sheetCount ? `${sheetCount} ${sheetCount === 1 ? "hoja" : "hojas"} · ` : ""}${services.length} ${services.length === 1 ? "servicio" : "servicios"} · ${count} ${count === 1 ? "fila de equipo" : "filas de equipo"}${escape(verification)}</p><p class="equipment-service-import-notice">Cada cuadro se guardará como un tipo de servicio. Elija una categoría existente o cree una nueva; los datos del archivo se conservarán completos.</p>${replacement}${blocker ? `<p class="equipment-service-import-notice is-error">${escape(blocker)}</p>` : ""}${warnings.length ? `<div class="equipment-service-import-notice is-warning"><strong>Revise estas observaciones</strong><ul>${warnings.map((warning) => `<li>${escape(warning)}</li>`).join("")}</ul></div>` : ""}${bulk}${renderSheetGroups(preview, selections, groups)}${updateByName}${services.map((service, index) => renderCard(service, selections[index], index, groups, preview)).join("")}${renderSource(preview)}`;
+    return `<p class="equipment-service-import-summary"><strong>${escape(source.fileName || "Archivo importado")}</strong><br>${sheetCount ? `${sheetCount} ${sheetCount === 1 ? "hoja" : "hojas"} · ` : ""}${services.length} ${services.length === 1 ? "cuadro de servicio" : "cuadros de servicio"} · ${count} ${count === 1 ? "fila de equipo" : "filas de equipo"}${escape(verification)}</p><p class="equipment-service-import-notice">Cada cuadro se guardará como un tipo de servicio. Elija una categoría existente o cree una nueva; los datos del archivo se conservarán completos.</p>${replacement}${blocker ? `<p class="equipment-service-import-notice is-error">${escape(blocker)}</p>` : ""}${warnings.length ? `<div class="equipment-service-import-notice is-warning"><strong>Revise estas observaciones</strong><ul>${warnings.map((warning) => `<li>${escape(warning)}</li>`).join("")}</ul></div>` : ""}${bulk}${renderSheetGroups(preview, selections, groups)}${updateByName}${services.map((service, index) => renderCard(service, selections[index], index, groups, preview)).join("")}${renderSource(preview)}`;
   }
 
   function init(options = {}) {
@@ -218,13 +257,21 @@
     if (Object.values(elements).some((element) => !element)) return null;
     if (elements.opener.dataset.importInitialized === "true") return null;
     elements.opener.dataset.importInitialized = "true";
+    elements.exporter = document.getElementById("equipmentExportServicesButton");
     let state = { preview: null, selections: [], replaceExistingByName: false, busy: false, committed: false, request: null, requestId: 0 };
+    let exporting = false;
+    let opening = false;
     const groups = () => clone(typeof options.groups === "function" ? options.groups() || [] : options.groups || []);
     const baseVersion = () => typeof options.baseVersion === "function" ? options.baseVersion() : options.baseVersion;
 
     function status(message, error = false) {
       elements.status.textContent = message;
       elements.status.dataset.error = error ? "true" : "false";
+    }
+
+    function pageStatus(message, error = false) {
+      elements.pageStatus.textContent = message;
+      elements.pageStatus.dataset.error = error ? "true" : "false";
     }
 
     function updateReplacementSummary() {
@@ -237,6 +284,7 @@
       elements.choose.disabled = state.busy && state.preview !== null;
       elements.close.disabled = state.busy && state.preview !== null;
       elements.cancel.disabled = state.busy && state.preview !== null;
+      if (elements.exporter) elements.exporter.disabled = exporting || opening || state.busy;
     }
 
     function close() {
@@ -255,6 +303,7 @@
       state.selections = [];
       state.replaceExistingByName = false;
       state.committed = false;
+      updateSave();
       elements.opener.focus();
     }
 
@@ -265,7 +314,7 @@
     }
 
     async function importFile(file) {
-      if (!file) return;
+      if (!file || exporting) return;
       state.requestId += 1;
       const requestId = state.requestId;
       state.preview = null;
@@ -277,10 +326,10 @@
       elements.content.innerHTML = `<p class="equipment-service-import-summary"><strong>${escape(file.name)}</strong></p><p class="equipment-service-import-notice" role="status">Leyendo los cuadros y comparando todo el contenido…</p>`;
       status("El archivo se revisa antes de guardar los servicios.");
       updateSave();
-      elements.pageStatus.textContent = "";
+      pageStatus("");
       if (!elements.dialog.open) elements.dialog.showModal();
       try {
-        if (!/\.(xlsx|pdf)$/i.test(file.name)) throw new Error("Seleccione un archivo Excel .xlsx o un PDF con texto. Para archivos .xls, guarde primero una copia .xlsx.");
+        if (!/\.(xlsx|pdf)$/i.test(file.name)) throw new Error("Seleccione un archivo Excel .xlsx o PDF. Para archivos .xls, guarde primero una copia .xlsx.");
         if (file.size > MAX_FILE_SIZE) throw new Error("El archivo supera el tamaño máximo de 15 MB.");
         const bytes = await file.arrayBuffer();
         if (requestId !== state.requestId) return;
@@ -291,7 +340,7 @@
         });
         const preview = await response.json().catch(() => ({}));
         if (requestId !== state.requestId) return;
-        if (!response.ok) throw new Error(preview.error || "No se pudo leer el archivo. Vuelva a intentarlo.");
+        if (!response.ok) throw new Error(accessError(response, "importar servicios") || preview.error || "No se pudo leer el archivo. Vuelva a intentarlo.");
         state.preview = preview;
         state.selections = draftFor(preview, groups());
         elements.content.innerHTML = renderPreview(preview, state.selections, groups(), state);
@@ -386,15 +435,15 @@
           method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
         });
         const payload = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(payload.error || "No se pudieron guardar los servicios. Sus opciones siguen disponibles para reintentar.");
+        if (!response.ok) throw new Error(accessError(response, "guardar servicios") || payload.error || "No se pudieron guardar los servicios. Sus opciones siguen disponibles para reintentar.");
         state.committed = true;
         if (typeof options.onSaved === "function") await options.onSaved(payload);
         const count = state.selections.length;
         state.busy = false;
         close();
-        elements.pageStatus.textContent = Number.isInteger(payload.updatedCount) && Number.isInteger(payload.addedCount)
+        pageStatus(Number.isInteger(payload.updatedCount) && Number.isInteger(payload.addedCount)
           ? `Se actualizaron ${payload.updatedCount} servicios existentes y se agregaron ${payload.addedCount} servicios nuevos. Ya están disponibles en la lista de servicios.`
-          : `${count === 1 ? "El nuevo tipo de servicio quedó guardado" : `Los ${count} nuevos tipos de servicio quedaron guardados`} y disponible${count === 1 ? "" : "s"} en la lista de servicios.`;
+          : `${count === 1 ? "El nuevo tipo de servicio quedó guardado" : `Los ${count} nuevos tipos de servicio quedaron guardados`} y disponible${count === 1 ? "" : "s"} en la lista de servicios.`);
       } catch (error) {
         status(state.committed ? "Los servicios quedaron guardados. Recargue la página para actualizar la lista." : error.message || "No se pudieron guardar los servicios. Vuelva a intentarlo.", true);
       } finally {
@@ -404,21 +453,69 @@
       }
     }
 
+    async function exportWorkbook() {
+      if (exporting || opening || state.busy) return;
+      exporting = true;
+      elements.opener.disabled = true;
+      updateSave();
+      pageStatus("Preparando todos los cuadros de servicio en Excel editable…");
+      let objectUrl = "";
+      let link;
+      try {
+        const response = await fetch("/api/cuadros-equipo/exportar-servicios.xlsx", { credentials: "same-origin" });
+        const denied = accessError(response, "exportar servicios");
+        if (denied) throw new Error(denied);
+        if (!response.ok) {
+          const payload = await response.json().catch(() => ({}));
+          throw new Error(payload.error || "No se pudo preparar el Excel. Vuelva a intentarlo.");
+        }
+        if (string(response.headers.get("Content-Type")).toLowerCase().split(";")[0].trim() !== XLSX_TYPE) {
+          throw new Error("El servidor no devolvió un archivo Excel. Revise su sesión y vuelva a intentarlo.");
+        }
+        const blob = await response.blob();
+        if (!blob.size) throw new Error("El Excel está vacío. Vuelva a intentarlo.");
+        objectUrl = URL.createObjectURL(blob);
+        link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = exportFilename(response.headers.get("Content-Disposition"));
+        document.body.append(link);
+        link.click();
+        pageStatus("Excel editable listo. Se inició la descarga de todos los cuadros de servicio actuales.");
+      } catch (error) {
+        pageStatus(error.message || "No se pudo descargar el Excel. Vuelva a intentarlo.", true);
+      } finally {
+        if (link) link.remove();
+        if (objectUrl) {
+          const completedUrl = objectUrl;
+          setTimeout(() => URL.revokeObjectURL(completedUrl), 60000);
+        }
+        exporting = false;
+        elements.opener.disabled = false;
+        updateSave();
+      }
+    }
+
     elements.opener.addEventListener("click", async () => {
+      if (exporting || opening || state.busy) return;
       if (typeof options.beforeOpen === "function") {
+        opening = true;
         elements.opener.disabled = true;
+        updateSave();
         try {
           await options.beforeOpen();
         } catch (error) {
-          elements.pageStatus.textContent = error.message || "No se pudo cargar la lista de categorías. Vuelva a intentarlo.";
+          pageStatus(error.message || "No se pudo cargar la lista de categorías. Vuelva a intentarlo.", true);
           return;
         } finally {
+          opening = false;
           elements.opener.disabled = false;
+          updateSave();
         }
       }
       elements.input.value = "";
       elements.input.click();
     });
+    elements.exporter?.addEventListener("click", exportWorkbook);
     elements.input.addEventListener("change", () => importFile(elements.input.files[0]));
     elements.close.addEventListener("click", close);
     elements.cancel.addEventListener("click", close);
@@ -450,8 +547,8 @@
       const sheetButton = event.target.closest("[data-import-apply-sheet]");
       if (sheetButton) applySheetCategory(Number(sheetButton.dataset.importApplySheet));
     });
-    return { openFile: importFile, close, getState: () => clone({ preview: state.preview, selections: state.selections, replaceExistingByName: state.replaceExistingByName, busy: state.busy, committed: state.committed }) };
+    return { openFile: importFile, exportWorkbook, close, getState: () => clone({ preview: state.preview, selections: state.selections, replaceExistingByName: state.replaceExistingByName, busy: state.busy, committed: state.committed }) };
   }
 
-  return { init, draftFor, selectionError, createPayload, renderPreview, sourceSheetFor, sheetGroupsFor, NEW_CATEGORY };
+  return { init, draftFor, selectionError, createPayload, renderPreview, sourceSheetFor, sheetGroupsFor, exportFilename, NEW_CATEGORY };
 });

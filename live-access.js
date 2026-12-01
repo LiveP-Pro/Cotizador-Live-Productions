@@ -33,7 +33,7 @@
     if (pathname === "/api/requerimientos-equipo/importar-eventos") return [["equipment.write"]];
     if (pathname === "/api/cuadros-equipo") return [["equipment.reports"]];
     if (pathname === "/api/cuadros-equipo/reportes/provisional") return [["equipment.reports"]];
-    if (/^\/api\/cuadros-equipo\/(?:catalogo|fuentes\/[^/]+)$/.test(pathname) && read) return any(...EQUIPMENT_READ);
+    if (/^\/api\/cuadros-equipo\/(?:catalogo|exportar-servicios\.xlsx|fuentes\/[^/]+)$/.test(pathname) && read) return any(...EQUIPMENT_READ);
     if (/^\/api\/cuadros-equipo\/(?:catalogo|servicios-personalizados|importar-servicios|importar-archivo(?:\/[^/]+)?)$/.test(pathname)) return [["equipment.catalog"]];
     if (/^\/api\/cuadros-equipo\/(?:eventos|trasiegos|extras)(?:\/[^/]+)?$/.test(pathname)) return read
       ? any(...EQUIPMENT_READ) : [["equipment.write"]];

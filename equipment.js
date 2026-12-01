@@ -2704,6 +2704,7 @@ function equipmentSectionItemsHtml(section, compact = false, sourceLinks = new S
     const included = new Set();
     let sourceIndex = -1;
     items = section.rows.map((row) => {
+      if (row.type === "reference" || row.referenceOnly === true) return "";
       if (row.type === "item") {
         sourceIndex += 1;
         const index = bySource.get(Number.isInteger(row.sourceItemIndex) ? row.sourceItemIndex : sourceIndex);

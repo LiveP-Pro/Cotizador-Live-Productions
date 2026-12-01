@@ -159,17 +159,20 @@ function sheetsForSelection() {
   };
 }
 
-test("service import reports all worksheets and explicitly excludes the inventory sheet by default", async () => {
+test("service import reports and preserves every worksheet by default, including a sheet named inventory", async () => {
   const file = await workbook(sheetsForSelection());
   const preview = await parseServiceFile(file, { fileName: "seleccion.xlsx" });
   complete(preview);
   assert.deepEqual(preview.source.worksheets, ["Audio actual", "INVENTARIO", "Inventario de luces"]);
-  assert.deepEqual(preview.source.selectedSheets, ["Audio actual", "Inventario de luces"]);
-  assert.deepEqual(preview.source.excludedSheets, ["INVENTARIO"]);
-  assert.deepEqual(preview.services.map(service => service.sourceSheet), ["Audio actual", "Inventario de luces"]);
-  assert.equal(preview.sourceCells.length, 10);
-  assert.ok(!preview.sourceCells.some(cell => cell.sheet === "INVENTARIO"));
-  assert.ok(preview.warnings.some(warning => /INVENTARIO/.test(warning)));
+  assert.deepEqual(preview.source.selectedSheets, ["Audio actual", "INVENTARIO", "Inventario de luces"]);
+  assert.deepEqual(preview.source.excludedSheets, []);
+  assert.deepEqual(preview.services.map(service => service.sourceSheet), ["Audio actual", "INVENTARIO", "Inventario de luces"]);
+  assert.equal(preview.sourceCells.length, 15);
+  assert.ok(preview.sourceCells.some(cell => cell.sheet === "INVENTARIO"));
+  const excluded = await parseServiceFile(file, { fileName: "seleccion.xlsx", excludeInventorySheets: true });
+  complete(excluded);
+  assert.deepEqual(excluded.source.excludedSheets, ["INVENTARIO"]);
+  assert.ok(excluded.warnings.some(warning => /INVENTARIO/.test(warning)));
   const raw = await readSourceFile(file, { fileName: "seleccion.xlsx" });
   assert.equal(raw.sourceCells.length, 15, "El lector compartido de documentos mantiene su alcance original sin excluir hojas");
 });
