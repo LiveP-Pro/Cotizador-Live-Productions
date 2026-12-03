@@ -30,6 +30,13 @@ function eventScheduleLabel(event, field, pending = "Pendiente") {
   if (time) return `Fecha pendiente · ${time}`;
   return pending;
 }
+function summaryHeaderMetadata(model) {
+  return new Map(EquipmentTransferPresentation.summaryHeaders(model).map(header => [header.eventId, header]));
+}
+function summaryEventHeader(event, metadata) {
+  return [event.date || "Sin fecha", event.place || event.name || event.id, metadata?.setupLabel,
+    ...list(metadata?.transfers).map(transfer => transfer.displayLabel || transfer.label)].filter(Boolean).join("\n");
+}
 function originalCellValue(cell) {
   if (Object.hasOwn(cell, "value")) return cell.value;
   if (Object.hasOwn(cell, "literal")) return cell.literal;
@@ -188,9 +195,9 @@ function outsideReservationConflicts(events, details, inventory, storedEvents) {
       const line = Array.isArray(raw) ? { quantity: raw[0], description: raw[1] } : raw;
       if (!line || !(Number(line.quantity) > 0) || !Number.isFinite(Number(line.quantity))) continue;
       const purchased = resolveEquipmentPurchasedLine(outside, line, inventory);
-      if (effectiveEquipmentProcurementChoice(purchased, inventory)) continue;
-      const resolved = purchased !== line ? byId.get(String(purchased.warehouseInventoryId))
-        : inventoryResolver.resolve(line).item;
+      const identity = purchased !== line ? { item: byId.get(String(purchased.warehouseInventoryId)) } : inventoryResolver.resolve(line);
+      if (effectiveEquipmentProcurementChoice(purchased, inventory, identity)) continue;
+      const resolved = identity.item;
       if (!resolved || !selectedByReference.has(String(resolved.id))) continue;
       const id = String(resolved.id);
       quantities.set(id, (quantities.get(id) || 0) + Number(line.quantity));
@@ -258,10 +265,10 @@ function createEquipmentReportModel(payload, inventory, options = {}) {
       list(section.items).forEach((raw, itemIndex) => {
         const line = Array.isArray(raw) ? { quantity: raw[0], description: raw[1] } : raw;
         const purchasedLine = resolveEquipmentPurchasedLine(event, line, inventory);
-        const effectiveChoice = effectiveEquipmentProcurementChoice(purchasedLine, inventory);
         const resolved = purchasedLine !== line
           ? { item: (inventory.state || inventory).items.find(item => !item.archived && String(item.id) === String(purchasedLine.warehouseInventoryId)) }
           : inventoryResolver.resolve(line);
+        const effectiveChoice = effectiveEquipmentProcurementChoice(purchasedLine, inventory, resolved);
         details.push({ eventId: event.id, event: event.place || event.name || event.id, date: event.date || "", sectionIndex, itemIndex,
           category: line.inventoryCategory || line.category || section.title || "", quantity: Number(line.quantity), description: line.description,
           warehouseInventoryId: line.warehouseInventoryId || "", resolvedInventoryId: !effectiveChoice && resolved.item ? String(resolved.item.id) : "", notes: list(line.notes).join("\n") || line.notes || line.observations || "",
@@ -549,6 +556,7 @@ function columnName(index) { let name = ""; for (; index > 0; index = Math.floor
 
 async function createEquipmentMasterWorkbook(model) {
   const ExcelJS = require("exceljs"); const workbook = new ExcelJS.Workbook();
+  const summaryHeaders = summaryHeaderMetadata(model);
   workbook.creator = "Live Productions · Requerimiento de Equipo"; workbook.subject = "Resumen provisional de eventos e inventario activo";
   workbook.description = model.disclaimer; workbook.created = new Date(model.createdAt); workbook.calcProperties.fullCalcOnLoad = true;
   const info = [
@@ -562,7 +570,7 @@ async function createEquipmentMasterWorkbook(model) {
     ["Datos originales", "Las hojas Celdas fuente, Filas originales y Datos completos conservan la información recibida. Datos completos contiene JSON dividido en partes, sin truncar celdas largas."]
   ];
   addTableSheet(workbook, "Control", ["Concepto", "Detalle"], info, { widths: [42, 110] });
-  addTableSheet(workbook, "Eventos", ["ID", "Ubicación", "Nombre", "Tipo", "Fecha", "Montaje", "Inicio", "Finalización", "Regreso a bodega", "Observaciones", "Ubicación Google Maps"], model.events.map(event => [event.id, event.place || "", event.name || "", event.type || "", event.date || "", eventScheduleLabel(event, "setupAt", "PENDIENTE"), eventScheduleLabel(event, "startAt", "PENDIENTE"), eventScheduleLabel(event, "endAt", "PENDIENTE"), eventScheduleLabel(event, "equipmentInAt", "PENDIENTE"), event.notes || "", event.mapUrl || ""]));
+  addTableSheet(workbook, "Eventos", ["ID", "Ubicación", "Nombre", "Tipo", "Fecha", "Montaje", "Inicio", "Finalización", "Regreso a bodega", "Observaciones", "Ubicación Google Maps", "Trasiegos aplicados", "Aviso de montaje"], model.events.map(event => [event.id, event.place || "", event.name || "", event.type || "", event.date || "", eventScheduleLabel(event, "setupAt", "PENDIENTE"), eventScheduleLabel(event, "startAt", "PENDIENTE"), eventScheduleLabel(event, "endAt", "PENDIENTE"), eventScheduleLabel(event, "equipmentInAt", "PENDIENTE"), event.notes || "", event.mapUrl || "", list(summaryHeaders.get(event.id)?.transfers).map(transfer => transfer.label).join("\n"), summaryHeaders.get(event.id)?.setupNotice || ""]));
   addTableSheet(workbook, "Calendario operativo", ["Fecha operativa", "Operación", "ID del evento vinculado", "Evento", "Ubicación", "Fecha y hora", "Ocupación"], operationalCalendarRows(model));
   addTableSheet(workbook, "Comparativa de destinos", ["Origen", "Destino operativo", "Estado", "Coincidencia del cuadro de origen", "Referencias compartidas", "Unidades compartidas", "Cobertura del destino", "Explicación"], routingComparisonRows(model));
   const originsSheet = addTableSheet(workbook, "Comparativa de orígenes", ORIGIN_COMPARISON_HEADERS, originComparisonRows(model), { widths: [30, 25, 30, 25, 29, 18, 18, 35, 45, 65] });
@@ -572,12 +580,12 @@ async function createEquipmentMasterWorkbook(model) {
   originsSheet.getCell(3, 1).alignment = { wrapText: true, vertical: "top" };
   originsSheet.getCell(3, 1).font = { name: "Arial", size: 10, color: { argb: "FF52647A" } };
   if (equipmentChangeRows(model).length) addTableSheet(workbook, "Sustituciones aceptadas", ["Evento", "Confirmación", "Equipo original", "ID original", "Cantidad original", "Reemplazo", "ID del reemplazo", "Cantidad del reemplazo", "Motivo", "Validación"], equipmentChangeRows(model));
-  const headers = ["Categoría", "Descripción del equipo", "ID físico", ...model.events.map(event => `${event.date || "Sin fecha"}\n${event.place || event.name || event.id}`), "Total solicitado", "Inventario disponible", "Faltante provisional", "Acción", "Observaciones", "Descripciones originales", "Celdas de origen",
+  const headers = ["Categoría", "Descripción del equipo", "ID físico", ...model.events.map(event => summaryEventHeader(event, summaryHeaders.get(event.id))), "Total solicitado", "Inventario disponible", "Faltante provisional", "Acción", "Observaciones", "Descripciones originales", "Celdas de origen",
     "Consumo ya registrado", "Demanda pendiente", "Unidades físicas sin trasiego", "Cubierto por trasiego seleccionado", "Retención adicional por trasiego", "Capacidad propia para estos eventos"];
   const totalColumn = 4 + model.events.length;
   const consumedColumn = totalColumn + 7, remainingColumn = consumedColumn + 1, baselineColumn = consumedColumn + 2,
     reusedColumn = consumedColumn + 3, additionalColumn = consumedColumn + 4, capacityColumn = consumedColumn + 5;
-  addTableSheet(workbook, "Resumen de equipo", headers, model.rows.map((row, index) => {
+  const summarySheet = addTableSheet(workbook, "Resumen de equipo", headers, model.rows.map((row, index) => {
     const spreadsheetRow = index + 5;
     const sum = `SUM(D${spreadsheetRow}:${columnName(totalColumn - 1)}${spreadsheetRow})`;
     const total = { formula: sum, result: row.demand };
@@ -594,6 +602,7 @@ async function createEquipmentMasterWorkbook(model) {
       row.alreadyConsumed ?? 0, row.remainingDemand ?? Math.max(0, row.demand - (row.alreadyConsumed || 0)), row.baselineRequired ?? "POR REVISAR",
       delta === null || delta === undefined ? "POR REVISAR" : Math.max(0, delta), delta === null || delta === undefined ? "POR REVISAR" : Math.max(0, -delta), row.capacity ?? "POR REVISAR"];
   }), { freezeColumns: 2 });
+  summarySheet.getRow(4).height = Math.max(42, ...model.events.map(event => Math.min(180, summaryEventHeader(event, summaryHeaders.get(event.id)).split("\n").length * 28)));
   const procurementHeaders = ["Categoría", "Descripción", "ID físico", "Total solicitado", "Inventario disponible", "Cantidad provisional", "Acción", "Celdas de origen", "Consumo ya registrado", "Demanda pendiente", "Unidades físicas necesarias", "Capacidad propia para estos eventos", "Trasiegos seleccionados"];
   const procurementValues = rows => rows.map(row => [row.category || "", row.description, row.warehouseInventoryId || "EXTERNO", row.demand, row.available === null ? "NO IDENTIFICADO / EXTERNO" : row.available, row.shortage, row.action, row.sourceRefs,
     row.alreadyConsumed ?? 0, row.remainingDemand ?? row.demand, row.required, row.capacity, list(row.selectedTransferIds).join("; ")]);
@@ -749,6 +758,7 @@ function renderEquipmentReportHtml(model, mode = "summary") {
   if (mode === "transfer") return renderEquipmentTransferReportHtml(model);
   if (mode === "completion") return renderEquipmentCompletionReportHtml(model);
   const title = mode === "rent" ? "Resumen de renta" : mode === "purchase" ? "Resumen de compra de insumos" : "Resumen de equipo";
+  const summaryHeaders = summaryHeaderMetadata(model);
   const selected = mode === "rent" ? model.rental : mode === "purchase" ? model.purchase : model.rows;
   let category = "";
   const categoryRows = selected.map(row => {
@@ -756,8 +766,11 @@ function renderEquipmentReportHtml(model, mode = "summary") {
     return prefix + `<tr><td>${html(row.description)}</td><td class="number">${html(row.demand)}</td><td class="number">${html(row.available === null ? "Por identificar / externo" : row.available)}</td><td class="number">${html(row.shortage === null ? "Por revisar" : row.shortage)}</td><td>${html(row.action)}</td><td>${html(row.sourceRefs || "Ver detalle en Excel máster")}</td></tr>`;
   }).join("");
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${html(title)} provisional</title><style>
-  @page{size:letter landscape;margin:12mm;@bottom-center{content:"PROVISIONAL - Sin reservas ni movimientos de inventario";font:8px Arial,sans-serif;color:#586777}}*{box-sizing:border-box}body{font:10px Arial,sans-serif;color:#182638;margin:0}.equipment-pdf-document{width:100%;min-height:140px}.banner{border:2px solid #bd8600;background:#fff6dc;padding:9px;font-size:11px;margin:10px 0}h1{font-size:25px;margin:4px 0}h2{font-size:15px;margin:18px 0 6px}p{line-height:1.45}.brand{letter-spacing:2px;font-weight:700;color:#53677d}.meta{color:#53677d}table{width:100%;border-collapse:collapse;table-layout:auto;margin:8px 0}thead{display:table-header-group}th{background:#152b46;color:#fff;text-align:left;padding:7px}td{padding:6px;border-bottom:1px solid #d7e0e8;vertical-align:top;overflow-wrap:anywhere}tr:nth-child(even) td{background:#f3f6fa}tr{break-inside:avoid}.category td{background:#dae3ef!important;font-weight:bold}.number{text-align:right;white-space:nowrap}.pending-table td:first-child,.pending-table th:first-child{white-space:nowrap}.pending td{background:#fff8e8}</style></head><body><main class="equipment-pdf-document"><div class="brand">LIVE PRODUCTIONS · REQUERIMIENTO DE EQUIPO</div><h1>${html(title)} · PROVISIONAL</h1><div class="meta">Generado: ${html(displayTimestamp(model.createdAt))} · Inventario consultado: ${html(displayTimestamp(model.inventorySavedAt))} · ${model.counts.events} eventos · ${model.counts.equipmentRows} renglones de equipo (${model.counts.zeroQuantityRows} en cero) · Fuente: Contabilidad de Equipo</div><div class="banner">${html(model.disclaimer)}</div>
-  ${renderEquipmentChanges(model)}<h2>Eventos incluidos</h2>${reportTable(["Fecha", "Ubicación", "Tipo", "Montaje", "Inicio", "Finalización", "Regreso a bodega"], model.events.map(event => [event.date || "Pendiente", event.place || event.name || event.id, event.type || "", eventScheduleLabel(event, "setupAt"), eventScheduleLabel(event, "startAt"), eventScheduleLabel(event, "endAt"), eventScheduleLabel(event, "equipmentInAt")]))}
+  @page{size:letter landscape;margin:12mm;@bottom-center{content:"PROVISIONAL - Sin reservas ni movimientos de inventario";font:8px Arial,sans-serif;color:#586777}}*{box-sizing:border-box}body{font:10px Arial,sans-serif;color:#182638;margin:0}.equipment-pdf-document{width:100%;min-height:140px}.banner{border:2px solid #bd8600;background:#fff6dc;padding:9px;font-size:11px;margin:10px 0}h1{font-size:25px;margin:4px 0}h2{font-size:15px;margin:18px 0 6px}p{line-height:1.45}.brand{letter-spacing:2px;font-weight:700;color:#53677d}.meta{color:#53677d}table{width:100%;border-collapse:collapse;table-layout:auto;margin:8px 0}thead{display:table-header-group}th{background:#152b46;color:#fff;text-align:left;padding:7px}td{padding:6px;border-bottom:1px solid #d7e0e8;vertical-align:top;overflow-wrap:anywhere}tr:nth-child(even) td{background:#f3f6fa}tr{break-inside:avoid}.category td{background:#dae3ef!important;font-weight:bold}.number{text-align:right;white-space:nowrap}.pending-table td:first-child,.pending-table th:first-child{white-space:nowrap}.pending td{background:#fff8e8}.events-summary-table td:nth-child(2){white-space:pre-line;min-width:210px}</style></head><body><main class="equipment-pdf-document"><div class="brand">LIVE PRODUCTIONS · REQUERIMIENTO DE EQUIPO</div><h1>${html(title)} · PROVISIONAL</h1><div class="meta">Generado: ${html(displayTimestamp(model.createdAt))} · Inventario consultado: ${html(displayTimestamp(model.inventorySavedAt))} · ${model.counts.events} eventos · ${model.counts.equipmentRows} renglones de equipo (${model.counts.zeroQuantityRows} en cero) · Fuente: Contabilidad de Equipo</div><div class="banner">${html(model.disclaimer)}</div>
+  ${renderEquipmentChanges(model)}<h2>Eventos incluidos</h2>${reportTable(["Fecha", "Ubicación / trasiego aplicado", "Tipo", "Montaje", "Inicio", "Finalización", "Regreso a bodega"], model.events.map(event => {
+    const metadata = summaryHeaders.get(event.id);
+    return [event.date || "Pendiente", [event.place || event.name || event.id, ...list(metadata?.transfers).map(transfer => transfer.label), metadata?.setupNotice].filter(Boolean).join("\n"), event.type || "", eventScheduleLabel(event, "setupAt"), eventScheduleLabel(event, "startAt"), eventScheduleLabel(event, "endAt"), eventScheduleLabel(event, "equipmentInAt")];
+  }), "events-summary-table")}
   <h2>${html(title)}: ${selected.length} referencias</h2><table><thead><tr><th>Descripción</th><th>Total solicitado</th><th>Inventario disponible</th><th>Faltante provisional</th><th>Acción</th><th>Celdas de origen</th></tr></thead><tbody>${categoryRows || '<tr><td colspan="6">No hay faltantes confirmados en esta sección.</td></tr>'}</tbody></table>
   <h2>Pendientes por resolver (${model.pending.length})</h2><p>Estos casos se excluyen de las órdenes de compra o renta hasta identificarlos o confirmar su clasificación. Las cantidades con horarios pendientes son conservadoras y podrían disminuir al confirmar una logística viable.</p>${reportTable(["Tipo", "Evento", "Descripción", "Cantidad", "Motivo / acción", "Celdas"], model.pending.map(row => [row.kind, row.event, row.description, row.quantity ?? "", row.reason, row.sourceRefs]))}
   </main></body></html>`;

@@ -228,5 +228,56 @@
     return { eventCount: byEvent.size, cards, pendingMessage: pending ? cards.length
       ? "Hay otras rutas pendientes de verificar; no se incluyen como trasiegos." : "No hay un trasiego recomendado verificable. Revise horarios, traslado y coincidencias de equipo." : "" };
   }
-  return Object.freeze({ build });
+  function summaryHeaders(input, suppliedEvents) {
+    input ||= {};
+    const plan = input.draftLogistics || input;
+    const events = list(suppliedEvents || input.events || plan.events);
+    const rows = [...list(input.rows), ...list(plan.rows)];
+    const blockedReferences = new Set(rows.filter(row => row.itemType === "consumible" || row.consumable === true || row.pendingIdentification || row.pendingClassification
+      || row.preferredPurchase || row.procurementChoice).map(row => text(row.warehouseInventoryId)).filter(Boolean));
+    const invalidIds = new Set(list(plan.invalidSelections).map(entry => text(entry.id || entry.transferId)).filter(Boolean));
+    const reusable = item => {
+      const id = text(item.warehouseInventoryId || item.itemId);
+      if (!id || !positive(item.quantity) || invalidIds.has(text(item.id || item.transferId))
+        || item.itemType === "consumible" || item.consumable === true || item.pendingIdentification || item.pendingClassification
+        || item.valid === false || item.status === "cancelled") return false;
+      return !blockedReferences.has(id);
+    };
+    const validatedRoutes = routes => list(routes).map(route => Array.isArray(route.items)
+      ? { ...route, items: route.items.filter(item => reusable({ ...route, ...item })) } : route)
+      .filter(route => route.status !== "cancelled" && !invalidIds.has(text(route.id || route.transferId))
+        && (Array.isArray(route.items) ? route.items.length > 0 : reusable(route)));
+    // A recommendation is deliberately insufficient to mark the summary.
+    // Only quantities accepted by the current plan (or confirmed in its agenda)
+    // are read; the same calendar/feasibility guards as the report apply again.
+    const selectedPlan = { ...plan, routeBundles: [], selectedTransfers: validatedRoutes(plan.selectedTransfers), actualTransfers: validatedRoutes(plan.actualTransfers) };
+    const cards = build({ ...input, events, transferRoutes: undefined, draftLogistics: selectedPlan }, events).cards
+      .filter(card => ["selected", "confirmed"].includes(card.status) && card.usedItems.length);
+    return events.map(event => {
+      const eventId = text(event.id), eventDay = localDate(event.startAt || event.date);
+      const setupDay = event.setupApplies === false ? "" : localDate(event.setupAt || event.setupDate);
+      const setupBeforeEvent = Boolean(eventDay && setupDay && setupDay < eventDay);
+      const transfers = [], seen = new Set();
+      for (const card of cards) {
+        if (card.fromEventId !== eventId && card.toEventId !== eventId) continue;
+        const outgoing = card.fromEventId === eventId;
+        const otherEventId = outgoing ? card.toEventId : card.fromEventId;
+        const key = `${outgoing ? "out" : "in"}:${otherEventId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const operationalDay = outgoing ? card.toDate : card.fromDate;
+        const other = events.find(entry => text(entry.id) === otherEventId) || {};
+        const otherName = text(other.place || other.client || other.name || otherEventId);
+        const montage = outgoing && other.setupApplies !== false && Boolean(other.setupAt);
+        const shortDay = date => date ? `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)}` : "Fecha pendiente";
+        transfers.push({ direction: outgoing ? "outgoing" : "incoming", otherEventId, operationalDay,
+          displayLabel: `${outgoing ? "Trasega a" : "Recibe trasiego de"} ${montage ? "Montaje · " : ""}${otherName} · ${shortDay(operationalDay)}`,
+          label: `${outgoing ? "Trasega a" : "Recibe trasiego de"} ${outgoing ? card.toLabel : card.fromLabel} · ${dayLabel(operationalDay)}` });
+      }
+      return { eventId, eventDay, setupDay, setupLabel: setupBeforeEvent ? `Montaje: ${dayLabel(setupDay)}` : "",
+        setupSummary: setupBeforeEvent ? `Equipo desde montaje ${setupDay.slice(8, 10)}/${setupDay.slice(5, 7)}/${setupDay.slice(0, 4)} · Evento ${eventDay.slice(8, 10)}/${eventDay.slice(5, 7)}/${eventDay.slice(0, 4)}` : "",
+        setupNotice: setupBeforeEvent ? `Este evento se celebra el ${dayLabel(eventDay)}, pero necesita el equipo desde el ${dayLabel(setupDay)} por montaje.` : "", transfers };
+    });
+  }
+  return Object.freeze({ build, summaryHeaders });
 });

@@ -94,8 +94,21 @@ function normalizeEvent(id, raw) {
   return event;
 }
 
-function effectiveEquipmentProcurementChoice(line, inventory) {
+function effectiveEquipmentProcurementChoice(line, inventory, suppliedIdentity) {
   const choice = ["rent", "purchase", "save"].includes(line?.procurementChoice) ? line.procurementChoice : "";
+  if (choice === "rent" || choice === "purchase") {
+    const state = inventory?.state || inventory || {};
+    const identity = suppliedIdentity || equipmentIdentity.resolve(line, state.items);
+    // Contabilidad is authoritative for a resolved consumable. Its remaining
+    // stock covers consumption before a purchase is requested, even when an
+    // older event line says "rent" or "purchase". Keep the source line intact.
+    // Resolving the item also preserves classification-review blocks below.
+    if (identity.item && equipmentIdentity.itemType(identity.item) === "consumible") return "";
+    // An explicitly declared external consumable has no verified own stock,
+    // but it is still a purchase, never a rental or a reusable handoff.
+    if (choice === "rent" && !identity.item && (line?.itemType === "consumible" || line?.consumable === true)) return "purchase";
+    return choice;
+  }
   if (choice !== "save") return choice;
   const state = inventory?.state || inventory || {};
   const itemId = text(line?.warehouseInventoryId);
@@ -128,11 +141,12 @@ function eventItemQuantity(event, id, inventory, suppliedResolver) {
   const resolver = suppliedResolver || equipmentIdentity.createResolver(items);
   return lineObjects(event).filter((rawLine) => {
     const line = resolveEquipmentPurchasedLine(event, rawLine, inventory);
-    if (effectiveEquipmentProcurementChoice(line, inventory)) return false;
     // A received purchase link is server-side evidence, independent of a
     // renamed description. Unconfirmed legacy IDs must pass normal identity.
-    const resolved = line !== rawLine ? items.find((item) => !item.archived && String(item.id) === String(line.warehouseInventoryId))
-      : resolver.resolve(line).item;
+    const identity = line !== rawLine ? { item: items.find((item) => !item.archived && String(item.id) === String(line.warehouseInventoryId)) }
+      : resolver.resolve(line);
+    if (effectiveEquipmentProcurementChoice(line, inventory, identity)) return false;
+    const resolved = identity.item;
     return resolved && String(resolved.id) === id;
   }).reduce((sum, line) => sum + line.quantity, 0);
 }
@@ -724,9 +738,9 @@ function calculateEquipmentAvailability(events, inventory, options = {}) {
     const eventLines = new Map();
     for (const rawLine of lineObjects(event)) {
       const line = resolveEquipmentPurchasedLine(event, rawLine, inventory);
-      const explicit = effectiveEquipmentProcurementChoice(line, inventory);
       const identity = line !== rawLine ? { status: "purchase_receipt", item: inventoryById.get(String(line.warehouseInventoryId)), candidates: [] }
         : inventoryResolver.resolve(line);
+      const explicit = effectiveEquipmentProcurementChoice(line, inventory, identity);
       const item = !explicit && identity.item;
       const id = item ? String(item.id) : "";
       const classification = item ? equipmentIdentity.classification(item) : null;
@@ -738,8 +752,14 @@ function calculateEquipmentAvailability(events, inventory, options = {}) {
         pendingIdentification: !id && !explicit, identityStatus: explicit ? "external_choice" : identity.status,
         identityIssues: [], pendingClassification: Boolean(classification?.pending), classificationWarnings: classification?.warnings || [],
         procurementBlocked: Boolean(classification?.pending || !id && !explicit),
+        calculationBasis: consumable ? "cumulative_consumption" : explicit === "purchase" ? "explicit_equipment_purchase" : "occupied_intervals",
+        procurementAdjustments: [],
         eventQuantities: {}, events: [], reservations: [], transfers: [], intervals: [] });
       const row = rows.get(rowKey);
+      if (consumable && ["rent", "purchase"].includes(line.procurementChoice) && explicit !== line.procurementChoice) row.procurementAdjustments.push({
+        eventId: event.id, lineId: text(line.id), originalChoice: line.procurementChoice, effectiveChoice: explicit || "inventory_then_purchase",
+        reason: "Los consumibles se acumulan por uso y el faltante se compra; no generan renta ni trasiego."
+      });
       if (!id && !explicit) row.identityIssues.push({ eventId: event.id, lineId: line.id || "", description: line.description,
         status: identity.status, candidates: (identity.candidates || []).map((entry) => ({ id: String(entry.id), name: entry.name, category: entry.category || "" })) });
       if (line.procurementPreference === "purchase" && explicit !== "rent" && explicit !== "save") row.preferredPurchase = true;

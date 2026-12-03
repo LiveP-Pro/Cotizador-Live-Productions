@@ -2,10 +2,11 @@
   const api = factory(typeof module === 'object' && module.exports ? require('./equipment-identity.js') : root.EquipmentIdentity,
     typeof module === 'object' && module.exports ? () => require('./equipment-document-audit.js') : () => root.EquipmentDocumentAudit,
     typeof module === 'object' && module.exports ? () => require('./equipment-report-viewer.js') : () => root.EquipmentReportViewer,
-    typeof module === 'object' && module.exports ? () => require('./equipment-draft-transfers.js') : () => root.EquipmentDraftTransfers);
+    typeof module === 'object' && module.exports ? () => require('./equipment-draft-transfers.js') : () => root.EquipmentDraftTransfers,
+    typeof module === 'object' && module.exports ? () => require('./equipment-transfer-presentation.js') : () => root.EquipmentTransferPresentation);
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.EquipmentPlanner = api;
-})(typeof globalThis === 'object' ? globalThis : this, function (Identity, getDocumentAudit, getReportViewer, getDraftTransfers) {
+})(typeof globalThis === 'object' ? globalThis : this, function (Identity, getDocumentAudit, getReportViewer, getDraftTransfers, getTransferPresentation) {
   'use strict';
   const copy = value => JSON.parse(JSON.stringify(value));
   const listLength = value => Array.isArray(value) ? value.length : 0;
@@ -81,8 +82,11 @@
         if (invalidLine) invalidRows.push({event,sectionIndex,itemIndex,line});
         lineCount++; if (validQuantity && amount === 0) zeroCount++;
         const receivedItem = purchasedInventoryItem(event, line, stock);
-        const choice = receivedItem ? '' : ['rent','purchase','save'].includes(line.procurementChoice) ? line.procurementChoice : '';
-        const resolution = receivedItem ? {item:receivedItem,status:'purchase_receipt',candidates:[receivedItem]} : choice ? {item:null,status:'external',candidates:[]} : Identity.resolve(line, stock);
+        const suppliedChoice = receivedItem ? '' : ['rent','purchase','save'].includes(line.procurementChoice) ? line.procurementChoice : '';
+        const identified = receivedItem ? {item:receivedItem,status:'purchase_receipt',candidates:[receivedItem]} : Identity.resolve(line, stock);
+        const consumable = identified.item && Identity.itemType(identified.item) === 'consumible';
+        const choice = consumable && suppliedChoice !== 'save' ? '' : suppliedChoice === 'rent' && !identified.item && (line.itemType === 'consumible' || line.consumable === true) ? 'purchase' : suppliedChoice;
+        const resolution = choice ? {item:null,status:'external',candidates:[]} : identified;
         const item = resolution.item;
         const category = item?.category || line.inventoryCategory || section.inventoryCategory || section.title || 'Equipo sin categoría';
         const id = item ? 'inventory:'+item.id : JSON.stringify([choice || 'pending',Identity.normalizeName(category),Identity.normalizeName(line.description)]);
@@ -114,10 +118,25 @@
     const $ = selector => document.querySelector(selector);
     const status = message => { const target=$('#equipmentPlannerStatus'); if(target) target.textContent=message; };
     function snapshot() { return analyze(bridge.events(),bridge.inventory()); }
+    function planningResult(events) {
+      const current = bridge.events();
+      if (events) {
+        const ids = entries => entries.map(event=>String(event.id)).sort();
+        if (JSON.stringify(ids(events))!==JSON.stringify(ids(current))) return null;
+      }
+      // The bridge captures the current form and document. Raw agenda/event
+      // objects are not an interchangeable cache key for that live snapshot.
+      return transfers()?.result(current) || null;
+    }
+    function summaryHeaders(events = bridge.events(), suppliedPlan) {
+      const current = bridge.events(), plan = suppliedPlan === undefined ? planningResult(events) : suppliedPlan;
+      const metadata = getTransferPresentation()?.summaryHeaders?.(plan || {},current) || [];
+      return events.map(event=>metadata.find(header=>header.eventId===String(event.id))).filter(Boolean);
+    }
     function transfers() {
       if (!draftTransfers) {
         const component = getDraftTransfers();
-        if (typeof component?.create === 'function') draftTransfers = component.create({bridge,document,onChange:()=>render(),onStatus:status,
+        if (typeof component?.create === 'function') draftTransfers = component.create({bridge,document,onChange:()=>{render();bridge.onPlanChange?.();},onStatus:status,
           onDownload:(mode,button,request,lifecycle)=>requestReport(mode,button,copy(request),lifecycle)});
       }
       return draftTransfers;
@@ -235,6 +254,7 @@
       const host=$('#equipmentPlannerOverview'); if(!host)return;
       model=snapshot();
       const controller=transfers(), plan=controller?.result(model.events);
+      model.summaryHeaders=summaryHeaders(model.events,plan);
       if (plan) {
         const physical=new Map();
         const external=new Map(),byId=new Map(plan.rows.map(row=>[row.id,row]));
@@ -248,6 +268,12 @@
           return {...row,available:result.available,missing:result.shortage,required:result.required,capacity:result.capacity,reusedUnits:result.reusedUnits,action,plan:result};
         });
         model.rent=model.rows.filter(row=>row.plan?.rental>0);model.purchase=model.rows.filter(row=>row.plan?.purchase>0);
+      } else {
+        // Totals remain useful diagnostics while the current schedule is being
+        // checked. They are never a rental order for reusable equipment.
+        model.rows=model.rows.map(row=>row.item && Identity.itemType(row.item)!=='consumible' && row.quantity>0 && !row.invalidQuantity && !row.classification.pending
+          ? {...row,missing:null,action:'PENDIENTE'} : row);
+        model.rent=[];
       }
       const totalPending=model.eventPending.length+model.documentPending.length+model.identityPending.length+model.classificationPending.length+model.invalidRows.length+(model.documentAuditUnavailable?1:0);
       host.innerHTML=`<div class="equipment-planner-counts"><span><strong>${model.events.length}</strong> eventos</span><span><strong>${model.lineCount}</strong> líneas · ${model.zeroCount} con cantidad 0</span><span><strong>${totalPending}</strong> pendientes para confirmar</span></div><p>Puede revisar y descargar el provisional ahora. Confirmar un evento reserva equipo; la descarga no registra salidas ni compras.</p>`;
@@ -301,7 +327,10 @@
           const shortage = row.plan ? row.plan.shortage===null?'Pendiente':row.plan.shortage : reusable||consumable?'Por calcular':row.missing===null?'Pendiente':row.missing;
           return `<tr><td>${esc(row.item?.name || row.description)}</td>${model.events.map(e=>`<td>${row.eventQuantities[e.id] ?? 0}</td>`).join('')}<td><strong>${row.quantity}</strong></td><td>${row.available===null?'Por identificar':row.available}</td><td>${row.plan?.required===null?'Pendiente':row.plan?.required??'—'}</td><td>${row.plan?.reusedUnits??'—'}</td><td>${esc(shortage)}</td><td>${esc(row.action)}</td></tr>`;
         }).join('')}`).join('');
-        table.innerHTML=`<table><thead><tr><th>Descripción de equipo</th>${model.events.map(e=>`<th>${esc(e.place || e.name || 'Evento')}<small>${esc(dateLabel(e.date))}</small></th>`).join('')}<th>Total pedido entre eventos</th><th>Disponible en bodega</th><th>Unidades físicas necesarias</th><th>Reutilizadas por trasiego elegido</th><th>Faltante: renta / compra</th><th>Acción / revisión</th></tr></thead><tbody>${body}</tbody></table><p>La renta usa las unidades físicas necesarias y la capacidad propia del plan. Sólo se descuentan trasiegos elegidos y verificados. Los consumibles se suman por evento y sus consumos registrados se descuentan una sola vez.</p>`;
+        table.innerHTML=`<table><thead><tr><th>Descripción de equipo</th>${model.events.map(e=>{
+          const metadata=model.summaryHeaders.find(header=>header.eventId===String(e.id));
+          return `<th>${esc(e.place || e.name || 'Evento')}<small>${esc(dateLabel(e.date))}</small>${metadata?.setupNotice?`<small data-summary-setup-alert role="note" title="${esc(metadata.setupNotice)}" aria-label="${esc(metadata.setupNotice)}">${esc(metadata.setupSummary || metadata.setupNotice)}</small>`:''}${(metadata?.transfers||[]).map(transfer=>`<small data-summary-transfer="${esc(transfer.direction)}" title="${esc(transfer.label)}" aria-label="${esc(transfer.label)}">${esc(transfer.displayLabel || transfer.label)}</small>`).join('')}</th>`;
+        }).join('')}<th>Total pedido entre eventos</th><th>Disponible en bodega</th><th>Unidades físicas necesarias</th><th>Reutilizadas por trasiego elegido</th><th>Faltante: renta / compra</th><th>Acción / revisión</th></tr></thead><tbody>${body}</tbody></table><p>La renta usa las unidades físicas necesarias y la capacidad propia del plan. Sólo se descuentan trasiegos elegidos y verificados. Los consumibles se suman por evento y sus consumos registrados se descuentan una sola vez.</p>`;
       }
       controller?.refresh({events:model.events});
     }
@@ -310,9 +339,9 @@
       $('#equipmentPlannerSearch')?.addEventListener('input',render);$('#equipmentPlannerOnlyPending')?.addEventListener('change',render);
       $('#equipmentPlannerConfirmEvent')?.addEventListener('click',()=>bridge.confirmEvent());
       $('#equipmentDraftTransferButton')?.addEventListener('click',openTransfers);
-      render();return {render,download,openTransfers,reset,model:()=>model};
+      render();return {render,download,openTransfers,reset,summaryHeaders,planningResult,model:()=>model};
     }
-    return {init,render,download,openTransfers,reset,model:()=>model};
+    return {init,render,download,openTransfers,reset,summaryHeaders,planningResult,model:()=>model};
   }
   return {analyze,create,referenceChoices,responseError};
 });

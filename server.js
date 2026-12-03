@@ -60,7 +60,7 @@ const equipmentCatalogOverridesBackupPath = path.join(dataDir, "catalogo-requeri
 const equipmentServiceSourcesDir = path.join(dataDir, "fuentes-requerimiento-equipo");
 const maxBodyBytes = 100 * 1024 * 1024;
 const quoteSequenceStart = 10760n;
-const warehouseAssetVersion = "20261203-transfer-pdfs-04";
+const warehouseAssetVersion = "20261203-summary-occupancy-05";
 const maxWarehouseImportBytes = 15 * 1024 * 1024;
 let activeWarehouseImports = 0;
 const equipmentServiceImportPreviews = new Map();
@@ -896,16 +896,17 @@ function validateEquipmentEventConfirmation(id, payload, inventory) {
   validateEquipmentOcrReview(event);
   const state = inventory?.state || inventory || {};
   const activeItems = (state.items || []).filter(item => item && !item.archived);
+  const inventoryResolver = EquipmentIdentity.createResolver(activeItems);
   for (const section of event.sections) for (const raw of section.items) {
     const line = Array.isArray(raw) ? { quantity: raw[0], description: raw[1] } : raw;
     if (Number(line.quantity) === 0) continue;
     const purchased = resolveEquipmentPurchasedLine(event, line, inventory);
-    const choice = effectiveEquipmentProcurementChoice(purchased, inventory);
-    if (["rent", "purchase"].includes(choice)) continue;
-    if (choice === "save") throw Object.assign(new Error(`Registre el ingreso real de «${line.description}» en Contabilidad, o elija rentar o comprar antes de confirmar la reserva. Puede descargar el provisional sin guardar.`), { statusCode: 422 });
     const identity = purchased !== line
       ? { item: activeItems.find(item => String(item.id) === String(purchased.warehouseInventoryId)) }
-      : EquipmentIdentity.resolve(line, activeItems);
+      : inventoryResolver.resolve(line);
+    const choice = effectiveEquipmentProcurementChoice(purchased, inventory, identity);
+    if (["rent", "purchase"].includes(choice)) continue;
+    if (choice === "save") throw Object.assign(new Error(`Registre el ingreso real de «${line.description}» en Contabilidad, o elija rentar o comprar antes de confirmar la reserva. Puede descargar el provisional sin guardar.`), { statusCode: 422 });
     if (!identity.item || line.inventoryMatchUnresolved === true) throw Object.assign(new Error(`Identifique el equipo «${line.description}», o elija rentar o comprar antes de confirmar. Puede descargar el provisional sin guardar. No se registró ninguna reserva.`), { statusCode: 422 });
     if (EquipmentIdentity.classification(identity.item).pending) throw Object.assign(new Error(`Revise y confirme la clasificación de «${identity.item.name}» en Contabilidad de Equipo antes de reservar. Puede descargar el provisional sin guardar. No se registró ninguna reserva.`), { statusCode: 422 });
   }

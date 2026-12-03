@@ -211,6 +211,11 @@ function equipmentItemInventoryMetadata(item) {
 function equipmentPendingProcurementChoice(item) {
   const choice = item?.procurementChoice;
   if (!["save", "rent", "purchase"].includes(choice)) return "";
+  if (choice !== "save") {
+    const current = equipmentWarehouseRecordsForItem(item);
+    if (current.length === 1 && window.EquipmentIdentity?.itemType(current[0].item) === "consumible") return "";
+    if (!current.length && choice === "rent" && (item.itemType === "consumible" || item.consumable === true)) return "purchase";
+  }
   if (equipmentSharedWorkspace.enabled) {
     if (choice !== "save") return choice;
     const itemId = String(item?.warehouseInventoryId || "");
@@ -291,6 +296,7 @@ function equipmentProcurementActionFor(row) {
   if (["COMPRA", "RENTA"].includes(row?.sharedPlanning?.action)) return row.sharedPlanning.action;
   if (row?.procurementPreference === "purchase") return "COMPRA";
   if (row?.procurementChoice === "save") return "GUARDAR";
+  if (equipmentRowIsConsumable(row)) return "COMPRA";
   if (row?.procurementChoice === "rent") return "RENTA";
   if (row?.procurementChoice === "purchase") return "COMPRA";
   return equipmentRowIsConsumable(row) ? "COMPRA" : "RENTA";
@@ -4827,17 +4833,31 @@ function equipmentWarehouseInventoryRecordFor(row) {
 }
 
 function equipmentInventoryAvailableValueFor(row) {
-  if (row?.sharedPlanning && Number.isFinite(Number(row.sharedPlanning.capacity))) return Number(row.sharedPlanning.capacity);
+  if (row?.sharedPlanning && equipmentKnownPlanningNumber(row.sharedPlanning.capacity)) return Number(row.sharedPlanning.capacity);
   if (row?.procurementChoice) return 0;
   const record = equipmentWarehouseInventoryRecordFor(row);
   if (record) return record.available;
   return equipmentInventoryNumber(inventoryValueFor(row));
 }
 
+function equipmentKnownPlanningNumber(value) {
+  return value !== null && value !== undefined && String(value).trim() !== "" && Number.isFinite(Number(value));
+}
+
+function equipmentSharedPlanningPending(plan) {
+  return !!plan && (plan.pendingLogistics || plan.pendingIdentification || plan.pendingClassification
+    || !equipmentKnownPlanningNumber(plan.required) || !equipmentKnownPlanningNumber(equipmentPlanningShortage(plan)));
+}
+
+function equipmentPlanningShortage(plan) {
+  return plan && Object.hasOwn(plan, "shortage") ? plan.shortage : plan?.missing;
+}
+
 function equipmentInventoryAutomaticObservationFor(row) {
   if (row?.sharedPlanning) {
     const plan = row.sharedPlanning;
-    const missing = Math.max(0, Number(plan.missing) || 0);
+    if (equipmentSharedPlanningPending(plan)) return "Disponibilidad pendiente: complete o revise los horarios y la identificación antes de calcular renta o compra.";
+    const missing = Math.max(0, Number(equipmentPlanningShortage(plan)) || 0);
     return missing ? `Agenda compartida: faltan ${missing}. ${plan.action === "COMPRA" ? "Comprar" : "Rentar"} para cubrir los horarios reservados.`
       : plan.action === "TRASIEGO" ? "Cobertura mediante un trasiego confirmado en la agenda." : "Disponibilidad comprobada con Contabilidad y las reservas de la agenda.";
   }
@@ -5205,8 +5225,13 @@ function tableForEquipmentInventory(rows, editable = true) {
   const eventSetupHeaders = events
     .map((event) => `<th class="equipment-event-column equipment-date-column"><span>Fecha y hora del montaje</span><strong>${escapeEquipmentHtml(equipmentEventSetupDateTimeLabel(event))}</strong></th>`)
     .join("");
+  const summaryHeaders = equipmentPlannerInstance?.summaryHeaders?.(events)
+    || window.EquipmentTransferPresentation?.summaryHeaders?.({}, events) || [];
   const eventHeaders = events
-    .map((event, index) => `<th class="equipment-event-column equipment-location-column">${escapeEquipmentHtml(equipmentSummaryColumnName(event, index))}</th>`)
+    .map((event, index) => {
+      const metadata = summaryHeaders.find(header => header.eventId === String(event.id));
+      return `<th class="equipment-event-column equipment-location-column">${escapeEquipmentHtml(equipmentSummaryColumnName(event, index))}${metadata?.setupNotice ? `<small data-summary-setup-alert role="note" title="${escapeEquipmentHtml(metadata.setupNotice)}" aria-label="${escapeEquipmentHtml(metadata.setupNotice)}">${escapeEquipmentHtml(metadata.setupSummary || metadata.setupNotice)}</small>` : ""}${(metadata?.transfers || []).map(transfer => `<small data-summary-transfer="${escapeEquipmentHtml(transfer.direction)}" title="${escapeEquipmentHtml(transfer.label)}" aria-label="${escapeEquipmentHtml(transfer.label)}">${escapeEquipmentHtml(transfer.displayLabel || transfer.label)}</small>`).join("")}</th>`;
+    })
     .join("");
   const eventQuantityHeaders = events.map(() => `<th class="equipment-event-column">CANTIDAD</th>`).join("");
   const body = rows
@@ -5223,7 +5248,9 @@ function tableForEquipmentInventory(rows, editable = true) {
       const warehouseRecord = equipmentWarehouseInventoryRecordFor(row);
       const pendingIdentity = !warehouseRecord && !["rent","purchase"].includes(row.procurementChoice);
       const pendingType = !!(warehouseRecord && window.EquipmentIdentity?.classification(warehouseRecord.item).pending);
-      const availableAfterRequirement = pendingIdentity ? null : Math.max(0, required - availableInventory);
+      const pendingPlan = equipmentSharedPlanningPending(row.sharedPlanning);
+      const availableAfterRequirement = pendingIdentity || pendingType || pendingPlan ? null : row.sharedPlanning
+        ? Math.max(0, Number(equipmentPlanningShortage(row.sharedPlanning))) : Math.max(0, required - availableInventory);
       const needsRent = availableAfterRequirement > 0;
       const procurementAction = equipmentProcurementActionFor(row);
       const zeroInventory = !warehouseRecord && equipmentInventoryNeedsManualEntry(inventory);
@@ -5231,7 +5258,7 @@ function tableForEquipmentInventory(rows, editable = true) {
       const transferApplied = Boolean(row.transferApplied);
       const multipleTransfers = (Number(row.transferRouteCount) || 0) > 1;
       const transferLabel = "TRASIEGO";
-      const actionLabel = pendingIdentity ? "IDENTIFICAR" : pendingType ? "REVISAR TIPO" : needsRent
+      const actionLabel = pendingIdentity ? "IDENTIFICAR" : pendingType ? "REVISAR TIPO" : pendingPlan ? "PENDIENTE" : needsRent
         ? (transferApplied ? `${procurementAction} + ${transferLabel}` : procurementAction)
         : transferApplied
           ? transferLabel
@@ -5385,15 +5412,16 @@ function equipmentRentalRows() {
   if (pendingInventory && !equipmentSharedWorkspace.enabled) return [];
   const events = activeEquipmentEvents();
   const summaryRows = equipmentRowsSummary();
-  const verifiedRows = pendingInventory
-    ? summaryRows.filter(row => Number.isFinite(row.sharedPlanning?.capacity)) : summaryRows;
+  const verifiedRows = summaryRows.filter(row => !equipmentSharedPlanningPending(row.sharedPlanning)
+    && (!pendingInventory || equipmentKnownPlanningNumber(row.sharedPlanning?.capacity)));
   return consolidateEquipmentRentalRows(verifiedRows, events)
     .map((row) => {
       const rentalKey = row.matchKey || row.key;
       const override = equipmentState.rentalOverrides.get(rentalKey) || {};
       const quantity = Object.hasOwn(override, "quantity") ? Math.max(0, Number(override.quantity) || 0) : row.quantity;
       const inventory = Object.hasOwn(override, "inventory") ? Math.max(0, Number(override.inventory) || 0) : row.inventory;
-      const calculatedMissing = Math.max(0, quantity - equipmentInventoryNumber(inventory));
+      const calculatedMissing = row.sharedPlanning && !Object.hasOwn(override,"quantity") && !Object.hasOwn(override,"inventory")
+        ? Math.max(0, Number(equipmentPlanningShortage(row.sharedPlanning))) : Math.max(0, quantity - equipmentInventoryNumber(inventory));
       const missing = override.missingManual
         ? Math.max(0, Number(override.missing) || 0)
         : calculatedMissing;
@@ -7249,20 +7277,29 @@ async function equipmentSharedBeforeOpen() {
 
 function equipmentApplySharedPlanning(rows) {
   const shared = equipmentSharedWorkspace;
-  if (!shared.enabled || shared.dirty || equipmentPlanEventIds !== null || !shared.state?.plan?.rows) return rows;
-  const plans = shared.state.plan.rows;
+  const usesCurrentPlanner = typeof equipmentPlannerInstance?.planningResult === "function";
+  const current = usesCurrentPlanner ? equipmentPlannerInstance.planningResult(activeEquipmentEvents()) : null;
+  const legacyCurrent = !usesCurrentPlanner && shared.enabled && !shared.dirty && equipmentPlanEventIds === null
+    && !shared.state?.stale && Array.isArray(shared.state?.plan?.rows);
+  if (!usesCurrentPlanner && !legacyCurrent) return rows;
+  const plans = current?.rows || (legacyCurrent ? shared.state.plan.rows : []);
   return rows.map(row => {
     if (row.type === "category") return row;
-    const id = row.warehouseInventoryId || row.inventorySourceItem?.warehouseInventoryId;
+    const demanded = [...(row.eventQuantities?.values() || [])].some(quantity => Number(quantity) > 0);
+    // Inventory references that were not requested remain zero references,
+    // rather than inheriting another row's requirement or becoming unknown.
+    if (!demanded && !(Number(row.originalQuantity ?? row.quantity) > 0)) return row;
+    const id = row.procurementChoice ? "" : row.warehouseInventoryId || row.inventorySourceItem?.warehouseInventoryId
+      || equipmentWarehouseInventoryRecordFor(row)?.id;
     const matches = plans.filter(plan => id ? plan.warehouseInventoryId === id
       : !plan.warehouseInventoryId && equipmentInventoryCanonicalKey(plan.description) === equipmentInventoryCanonicalKey(row.description)
         && (!row.procurementChoice || plan.procurementChoice === row.procurementChoice || plan.action === (row.procurementChoice === "purchase" ? "COMPRA" : "RENTA"))
         && (!plan.category || normalizeEquipmentKey(plan.category) === normalizeEquipmentKey(row.inventoryCategory || row.categoryTitle)));
-    if (matches.length !== 1) return row;
-    const plan = matches[0];
-    if (plan.pendingLogistics || plan.pendingIdentification || plan.pendingClassification) return { ...row, pendingLogistics:plan.pendingLogistics, pendingIdentification:plan.pendingIdentification, pendingClassification:plan.pendingClassification };
-    return { ...row, quantity: Number(plan.required) || 0, sharedPlanning: plan,
-      transferApplied: plan.action === "TRASIEGO", transferRouteCount: plan.action === "TRASIEGO" ? 1 : 0,
+    const plan = matches.length === 1 ? matches[0] : { required:null,missing:null,shortage:null,capacity:null,action:"PENDIENTE",pendingLogistics:true };
+    const pending = equipmentSharedPlanningPending(plan);
+    return { ...row, quantity: equipmentKnownPlanningNumber(plan.required) ? Number(plan.required) : row.quantity, sharedPlanning: plan,
+      pendingLogistics:plan.pendingLogistics, pendingIdentification:plan.pendingIdentification, pendingClassification:plan.pendingClassification,
+      transferApplied: !pending && (plan.action === "TRASIEGO" || Number(plan.reusedUnits)>0), transferRouteCount: !pending ? (plan.selectedTransferIds?.length || (plan.action === "TRASIEGO" ? 1 : 0)) : 0,
       itemType: plan.itemType || row.itemType };
   });
 }
@@ -7809,6 +7846,11 @@ function initEquipmentPlannerBridge() {
     range:()=>({from:equipmentQuery("#equipmentAgendaFrom")?.value || "",to:equipmentQuery("#equipmentAgendaTo")?.value || ""}),
     transferOptions:()=>({routeEstimates:clone(equipmentSharedWorkspace.state?.routeEstimates || [])}),
     isSaving:()=>equipmentSharedWorkspace.saving,
+    onPlanChange:()=>{
+      const table=equipmentQuery("#equipmentInventoryTable");
+      if(table){table.innerHTML=tableForEquipmentInventory(equipmentFilterSummaryRows(equipmentRowsSummary()),true);bindEquipmentInventoryInputs();}
+      renderEquipmentSummaryDateNotice();
+    },
     updateEventDetails:patches=>{
       if(equipmentSharedWorkspace.saving)throw new Error("Espere a que termine el guardado actual.");
       if(!Array.isArray(patches))throw new Error("Los horarios del plan no son válidos.");
