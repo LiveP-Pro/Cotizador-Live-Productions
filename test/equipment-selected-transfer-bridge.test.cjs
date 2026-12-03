@@ -142,6 +142,65 @@ test("una revisión sin decisión es atómica y reemplazar elimina completamente
   assert.equal(h.events()[0].sections[0].items[0].quantity,0);assert.deepEqual(h.events()[0].sourceImport,revised.sourceImport);assert.equal(h.events()[0].notes,revised.notes);assert.equal(h.writes.length,0);
 });
 
+test("releer el mismo Excel recupera horarios mediante revisión explícita y los conserva en todos los reportes sin duplicar el evento", async () => {
+  const ExcelJS=require('exceljs'),Batch=require('../equipment-batch-events.js');
+  const {parseEventFile,verifyEventImport}=require('../equipment-event-import.cjs');
+  const workbook=new ExcelJS.Workbook(),sheet=workbook.addWorksheet('Evento sintético');
+  [
+    ['Cliente',null,'Cliente sintético'],['Lugar',null,'Sede sintética'],
+    ['Fecha del evento',null,'24/11/2026',null,'18:00'],
+    ['Montaje',null,'24/11/2026',null,'16:00'],
+    ['Fecha y hora de finalización',null,'24/11/2026',null,'23:00'],
+    ['Regreso a bodega',null,'25/11/2026',null,'02:00'],
+    ['Cantidad','Descripción'],[0,'Fila sintética en cero'],[3,'Unidad sintética']
+  ].forEach(row=>sheet.addRow(row));
+  for(let row=1;row<=6;row++){
+    sheet.getCell(`B${row}`).note=`Nota sintética B${row}`;
+    if(row>2)sheet.getCell(`D${row}`).note=`Nota sintética D${row}`;
+  }
+  const bytes=Buffer.from(await workbook.xlsx.writeBuffer());
+  const preview=await parseEventFile(bytes,{fileName:'Fuente sintética con horarios.xlsx'});
+  assert.equal(verifyEventImport(preview).complete,true);
+  const [fresh]=Batch.prepareEvents(preview,Batch.selectionsFor(preview),{acknowledgeWarnings:true});
+  assert.equal(fresh.setupAt,'2026-11-24T16:00');assert.equal(fresh.startAt,'2026-11-24T18:00');
+  assert.equal(fresh.endAt,'2026-11-24T23:00');assert.equal(fresh.equipmentInAt,'2026-11-25T02:00');
+  // Simulate the older reader's result: the exact same source bytes/cells were
+  // retained, but blank comment cells prevented reading the adjacent metadata.
+  const incomplete=copy(fresh);
+  for(const field of ['date','place','name','client'])incomplete[field]='';
+  delete incomplete.setupApplies;
+  for(const prefix of ['setup','start','end','teardown','equipmentIn']){
+    for(const suffix of ['Date','Time','At'])incomplete[prefix+suffix]='';
+  }
+  incomplete.sourceImport.metadata={};
+  incomplete.sourceImport.schedule=Object.fromEntries(['setup','start','end','teardown','equipmentIn'].flatMap(prefix=>['Date','Time','At'].map(suffix=>[prefix+suffix,''])));
+  incomplete.sourceImport.scheduleRefs={};incomplete.sourceImport.reviewedInput={};incomplete.sourceImport.reviewedMetadata={};
+  const h=integration();h.importEvents([incomplete]);
+  const id=h.events()[0].id,before=h.snapshot();
+  const conflicts=Batch.importConflicts(preview,h.events());
+  assert.equal(conflicts.length,1);assert.equal(conflicts[0].kind,'revision');assert.equal(conflicts[0].matches[0].id,id);
+  assert.throws(()=>h.importEvents([fresh]),/coincide|Elija/);assert.equal(h.snapshot(),before);
+  const reused=h.importEvents([fresh],{decisions:[{index:0,action:'reuse',existingEventId:id}]});
+  assert.equal(reused.reusedCount,1);assert.equal(h.events()[0].startAt,'');assert.equal(h.events().length,1);
+  const result=h.importEvents([fresh],{decisions:[{index:0,action:'replace',existingEventId:id}]});
+  assert.equal(result.replacedCount,1);assert.equal(result.addedCount,0);assert.equal(h.events().length,1);assert.equal(result.events[0].id,id);
+  const current=h.events()[0];
+  for(const field of ['date','setupAt','startAt','endAt','equipmentInAt'])assert.equal(current[field],fresh[field],field);
+  assert.deepEqual(current.sourceImport,fresh.sourceImport);assert.deepEqual(current.sourceCells,preview.events[0].sourceCells);
+  assert.equal(current.sourceCells.filter(cell=>cell.note).length,10);
+  assert.deepEqual(current.sections.flatMap(section=>section.items).map(item=>item.quantity),[0,3]);
+  await flush();
+  for(const mode of ['transfer','rent','purchase','summary','master'])assert.equal((await h.planner.download(mode)).ok,true,mode);
+  const reports=h.calls.filter(call=>call.body.mode!=='plan');assert.equal(reports.length,5);
+  for(const call of reports){
+    assert.equal(call.body.events.length,1);assert.equal(call.body.events[0].id,id);
+    for(const field of ['date','setupAt','startAt','endAt','equipmentInAt'])assert.equal(call.body.events[0][field],fresh[field],`${call.body.mode}: ${field}`);
+    assert.deepEqual(call.body.events[0].sourceImport,fresh.sourceImport);
+  }
+  const unchanged=h.importEvents([fresh]);assert.equal(unchanged.reusedCount,1);assert.equal(unchanged.replacedCount,0);assert.equal(h.events().length,1);
+  assert.equal(h.writes.length,0,'revisar, reemplazar un borrador y descargar no altera reservas ni inventario');
+});
+
 test("igual contexto en otra fuente sólo propone decisión y nunca combina equipos parecidos", () => {
   const h=integration();const first=sourceEvent(0);h.importEvents([first]);const before=h.snapshot(),id=h.events()[0].id;
   const separate=copy(first);separate.sourceImport.fileName="Otra fuente actual.pdf";separate.sourceImport.format="pdf";separate.sourceImport.sha256="pdf-new";separate.sections[0].items[0].description="Unidad sintética variante 2";

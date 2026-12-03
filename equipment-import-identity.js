@@ -52,10 +52,16 @@
   function match(event, existingEvents) {
     const input = describe(event), active = (existingEvents || []).filter(candidate => candidate?.status !== 'cancelled');
     const comparisons = active.map(candidate => ({event:candidate,identity:describe(candidate)}));
+    // Equal file bytes identify the source, not necessarily its interpretation.
+    // A corrected reader can recover metadata previously missed in those same
+    // cells. Review that change instead of silently reusing the incomplete draft.
+    // Source metadata stays separate from reviewed/user-edited event fields.
     const exact = comparisons.filter(({identity}) => input.byteKey && identity.byteKey === input.byteKey
+      && input.contentKey === identity.contentKey
       || input.originKey && input.contentKey && input.originKey === identity.originKey && input.contentKey === identity.contentKey);
     if (exact.length) return {kind:exact.length===1?'exact':'ambiguous',matches:exact.map(entry=>entry.event)};
-    const revised = comparisons.filter(({identity}) => input.originKey && input.originKey === identity.originKey);
+    const revised = comparisons.filter(({identity}) => input.originKey && input.originKey === identity.originKey
+      || input.byteKey && input.byteKey === identity.byteKey);
     if (revised.length) return {kind:'revision',matches:revised.map(entry=>entry.event)};
     // A corrected document can also rename its file or change PDF layout.
     // Complete client/place/date context only raises a manual review; it never

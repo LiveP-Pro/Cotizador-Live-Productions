@@ -14,6 +14,38 @@ test('same exact source reuses the edited draft; identical Excel content with di
   assert.equal(Identity.sameSourceEvent(incoming,current),true);
   assert.equal(current.sections[0].items[0].quantity,8);
 });
+test('equal file bytes with newly recovered source schedules require review instead of reusing an incomplete draft',()=>{
+  const current=event({id:'saved'}),incoming=event();
+  current.sourceImport.schedule={startDate:'',startTime:'',startAt:''};
+  incoming.sourceImport.metadata.startTime='18:00';
+  incoming.sourceImport.schedule={startDate:'2026-11-23',startTime:'18:00',startAt:'2026-11-23T18:00'};
+  incoming.startAt='2026-11-23T18:00';
+  const before=copy(current);
+  assert.equal(Identity.match(incoming,[current]).kind,'revision');
+  assert.equal(Identity.sameSourceEvent(incoming,current),false);
+  assert.deepEqual(current,before);
+  incoming.sourceImport.fileName='Mismo archivo renombrado.xlsx';
+  assert.equal(Identity.match(incoming,[current]).kind,'revision');
+});
+test('manual and reviewed schedule edits do not change the immutable source interpretation or idempotent reuse',()=>{
+  const current=event({id:'saved'}),incoming=event();
+  for(const entry of [current,incoming])entry.sourceImport.schedule={startDate:'2026-11-23',startTime:'18:00',startAt:'2026-11-23T18:00'};
+  Object.assign(current,{date:'2026-11-24',setupAt:'2026-11-24T13:00',startAt:'2026-11-24T20:00',endAt:'2026-11-25T01:00',equipmentInAt:'2026-11-25T04:00',status:'confirmed'});
+  current.sourceImport.reviewedInput={date:current.date,startTime:'20:00'};
+  current.sourceImport.reviewedMetadata={date:current.date,startAt:current.startAt,endAt:current.endAt};
+  const before=copy(current);
+  assert.equal(Identity.match(incoming,[current]).kind,'exact');
+  assert.equal(Identity.sameSourceEvent(incoming,current),true);
+  assert.deepEqual(current,before);
+});
+test('a complete current ledger and a legacy draft without one require review; two ledger-free legacy copies still reuse',()=>{
+  const legacy=event({id:'saved'}),incoming=event();
+  delete legacy.sourceCells;delete legacy.sourceImport.sourceCells;
+  assert.equal(Identity.match(incoming,[legacy]).kind,'revision');
+  assert.equal(Identity.sameSourceEvent(incoming,legacy),false);
+  delete incoming.sourceCells;delete incoming.sourceImport.sourceCells;
+  assert.equal(Identity.match(incoming,[legacy]).kind,'exact');
+});
 test('changing a source zero, note, category or source row never silently reuses an older version',()=>{
   const current=event({id:'saved'});
   for(const mutate of [e=>e.sourceImport.sourceCells[0].value=1,e=>e.sourceImport.sourceCells[0].note='Nota corregida',e=>e.sourceImport.sourceCells.push({row:2,column:1,value:'OTRA CATEGORÍA'}),e=>e.sourceImport.sourceCells.push(copy(e.sourceImport.sourceCells[0]))]){

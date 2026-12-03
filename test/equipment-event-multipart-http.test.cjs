@@ -65,16 +65,24 @@ async function result(response) {
 }
 function chunked(origin, body, contentType, cookie) {
   return new Promise((resolve, reject) => {
-    const request = http.request(new URL(endpoint, origin), { method: "POST", headers: { "Content-Type": contentType, cookie, Connection: "close" } }, (response) => {
+    let responseStarted = false;
+    const request = http.request(new URL(endpoint, origin), { method: "POST", headers: { "Content-Type": contentType, ...(cookie ? { cookie } : {}), Connection: "close" } }, (response) => {
+      responseStarted = true;
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
       response.on("error", reject);
       response.on("end", () => {
-        try { resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }); }
+        try {
+          assert.match(response.headers["content-type"] || "", /^application\/json/);
+          resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+        }
         catch (error) { reject(error); }
       });
     });
-    request.on("error", reject);
+    // Authentication may reject an upload before its body finishes writing.
+    // Still require the complete HTTP JSON response; a later EPIPE from the
+    // rejected request body must not hide the server's valid 401 response.
+    request.on("error", (error) => { if (!responseStarted || error.code !== "EPIPE") reject(error); });
     // A real chunked body has no Content-Length and splits inside the envelope.
     for (let offset = 0; offset < body.length; offset += 997) request.write(body.subarray(offset, offset + 997));
     request.end();
@@ -173,8 +181,9 @@ test("the production platform accepts bounded native multipart event files and p
     const raw = await upload(Buffer.alloc(maxFileBytes + 1), { "Content-Type": fileType, "X-File-Name": name }); assert.equal(raw.status, 413);
   });
   await t.test("authentication remains required and previews never modify inventory", async () => {
-    const response = await fetch(origin + endpoint, { method: "POST", headers: { Connection: "close" }, body: form(bytes, name) });
-    const received = await result(response); assert.equal(received.status, 401); assert.match(received.body.error, /sesión/);
+    const native = new Request(origin + endpoint, { method: "POST", body: form(bytes, name) });
+    const received = await chunked(origin, Buffer.from(await native.arrayBuffer()), native.headers.get("content-type"));
+    assert.equal(received.status, 401); assert.match(received.body.error, /sesión/);
     assert.deepEqual(fs.readFileSync(path.join(directory, "inventario-bodega.json")), before);
   });
 });

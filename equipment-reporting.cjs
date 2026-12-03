@@ -343,6 +343,17 @@ function createEquipmentReportModel(payload, inventory, options = {}) {
   // removed from the calculation copy above.
   draftLogistics.events = JSON.parse(JSON.stringify(events));
   draftLogistics.externalReservationConflicts = externalReservationConflicts;
+  // A discarded suggestion is a display decision only. It never changes
+  // candidate validation, stock, selected transfers, rental or purchasing.
+  if (payload.reviewedOriginEventIds !== undefined) {
+    const reviewed = payload.reviewedOriginEventIds;
+    if (!Array.isArray(reviewed) || reviewed.length > 10000
+      || reviewed.some(id => typeof id !== "string" || !id.trim() || id.length > 240)) {
+      throw invalid("Los eventos revisados del trasiego no son válidos.");
+    }
+    const activeIds = new Set(events.map(event => event.id));
+    draftLogistics.reviewedOriginEventIds = [...new Set(reviewed.filter(id => activeIds.has(id)))];
+  }
   for (const selection of list(draftLogistics.invalidSelections)) pending.push({ kind: "TRASIEGO", eventId: selection.eventId || "", event: selection.event || "",
     description: selection.id || selection.transferId || "Selección de trasiego por revisar", quantity: null,
     reason: selection.reason || selection.message || "El trasiego seleccionado ya no es válido. No se utilizó para reducir la renta.", sourceRefs: selection.sourceRefs || "" });
@@ -610,9 +621,10 @@ function reportTable(headers, rows, className = "") {
 function truckManifestRows(model) {
   const selectedRoutes = list(model.draftLogistics?.selectedTransfers);
   const selectedOrigins = new Set(selectedRoutes.map(route => route.fromEventId));
+  const reviewedOrigins = new Set(list(model.draftLogistics?.reviewedOriginEventIds));
   return list(model.draftLogistics?.routeBundles).filter(bundle => selectedOrigins.has(bundle.fromEventId)
     ? selectedRoutes.some(route => route.fromEventId === bundle.fromEventId && route.toEventId === bundle.toEventId)
-    : bundle.recommended).flatMap(bundle => {
+    : !reviewedOrigins.has(bundle.fromEventId) && bundle.recommended).flatMap(bundle => {
     const proximity = bundle.proximity || {};
     const label = `${proximity.distanceKm === null || proximity.distanceKm === undefined ? '' : `${Number(proximity.distanceKm).toFixed(2)} km · `}${proximity.label || 'Cercanía por revisar'}`;
     const selected = list(model.draftLogistics?.selectedTransfers).filter(route => route.fromEventId === bundle.fromEventId && route.toEventId === bundle.toEventId);

@@ -54,6 +54,7 @@
     const selected = flatten(input.transferRoutes || plan.selectedTransfers);
     const confirmed = flatten(plan.actualTransfers, true);
     const selectedOrigins = new Set([...selected, ...confirmed].map(route => route.fromEventId));
+    const reviewedOrigins = new Set(list(plan.reviewedOriginEventIds).map(text));
     const conditionalPairs = pairs.filter(pair => pair.allowed === true && pair.timing?.feasible === true
       && Object.values(pair.transferableVector || {}).some(quantity => positive(quantity)) && !selectedOrigins.has(text(pair.fromEventId)));
     const conditionalDestinations = [];
@@ -91,7 +92,7 @@
     for (const [key, routes] of selections) candidates.set(key, { routes, status: routes.every(route => route.confirmed || route.agendaDecision) ? "confirmed" : "selected" });
     for (let bundleIndex = 0; bundleIndex < bundles.length; bundleIndex += 1) {
       const bundle = bundles[bundleIndex], key = pairKey(bundle.fromEventId, bundle.toEventId);
-      if (selected.length || selectedOrigins.has(text(bundle.fromEventId)) || bundle.status === "blocked") continue;
+      if (selectedOrigins.has(text(bundle.fromEventId)) || reviewedOrigins.has(text(bundle.fromEventId)) || bundle.status === "blocked") continue;
       const recommended = bundle.recommended === true;
       // A conditional card uses the server's unique highest source coverage
       // and physical quantity caps. It is not a selection or rental credit.

@@ -50,19 +50,53 @@
     const fetcher = options.fetch || ((...args)=>fetch(...args));
     const location = () => root.EquipmentLocation || root.window?.EquipmentLocation;
     let committedIds = [], committedEstimates = [], committedEdits = [], committedSplitOrigins = [], committedExplicit = false, cached = null, cachedKey = '', requestVersion = 0, resetVersion = 0, lastError='';
+    // Accepted route identities outlive the computed cache. A report for one
+    // file must still filter its endpoints while a refresh is in flight.
+    let committedRoutes = new Map(), committedReviewedOrigins = [], committedReviewScopes = new Map();
     let overlay = null, confirmation = null, workEvents = null, workIds = [], workEstimates = [], workEdits = [], workSplitOrigins = [], workPlan = null, workBusy = false, modalVersion = 0, lastFocus = null, openedSourceKey = '', initialDraftKey = '', editorOpen = false;
+    let workReviewedOrigins = new Set();
     const currentEvents = () => copy(bridge.events());
     const estimates = edits => mergeEstimates(bridge.transferOptions?.()?.routeEstimates || [],edits);
     const dataKey = (events,ids,routes,edits,splitOrigins=[]) => JSON.stringify([events,bridge.inventory(),bridge.range?.(),ids,routes,edits,splitOrigins]);
     const sourceKey = () => JSON.stringify([bridge.events(),bridge.inventory(),bridge.range?.(),bridge.transferOptions?.()]);
-    const draftKey = () => JSON.stringify([eventPatches(workEvents||[]),[...workIds].sort(),workEstimates,workEdits,[...workSplitOrigins].sort()]);
+    const draftKey = () => JSON.stringify([eventPatches(workEvents||[]),[...workIds].sort(),workEstimates,workEdits,[...workSplitOrigins].sort(),[...workReviewedOrigins].sort()]);
     const allowed = () => typeof window === 'undefined' || !window.LiveAccess?.can || window.LiveAccess.can(window.LIVE_SESSION,'equipment.reports');
     const notify = () => options.onChange?.(cached);
+    function reviewEventKey(event) {
+      if(!event)return '';
+      // A rejected route belongs to the schedules, locations and equipment
+      // actually reviewed. Correcting an imported chart must reopen that
+      // comparison, while unrelated batches and source notes do not reset it.
+      return JSON.stringify({place:event.place||'',mapUrl:event.mapUrl||'',location:event.location||null,coordinates:event.coordinates||null,
+        setupApplies:event.setupApplies!==false,setupAt:event.setupAt||'',startAt:event.startAt||'',endAt:event.endAt||'',teardownAt:event.teardownAt||'',equipmentInAt:event.equipmentInAt||'',equipmentOutAt:event.equipmentOutAt||'',
+        sections:list(event.sections||event.documentSections).map(section=>({title:section.title||'',items:list(section.items).map(raw=>{
+          const line=Array.isArray(raw)?{quantity:raw[0],description:raw[1]}:raw;
+          return [line?.quantity,line?.description,line?.warehouseInventoryId||'',line?.procurementChoice||'',line?.procurementPreference||''];
+        })}))});
+    }
+    function reviewedOriginsFor(events) {
+      const byId=new Map(events.map(event=>[event.id,event]));
+      return committedReviewedOrigins.filter(id=>{
+        const scope=committedReviewScopes.get(id);
+        if(!scope||reviewEventKey(byId.get(id))!==scope.origin||!scope.destinations.every(entry=>reviewEventKey(byId.get(entry.id))===entry.key))return false;
+        const compared=new Set([id,...scope.destinations.map(entry=>entry.id)]);
+        return !events.some(event=>!compared.has(event.id)&&sharesReviewedEquipment(byId.get(id),event));
+      });
+    }
+    function sharesReviewedEquipment(from,to) {
+      const lines=event=>list(event.sections||event.documentSections).flatMap(section=>list(section.items)).map(raw=>Array.isArray(raw)?{quantity:raw[0],description:raw[1]}:raw).filter(line=>Number(line?.quantity)>0);
+      // This only scopes a UI decision; it never resolves inventory, selects
+      // units or credits reuse. Existing server comparisons are included too.
+      return lines(from).some(left=>lines(to).some(right=>left.warehouseInventoryId&&right.warehouseInventoryId
+        ?left.warehouseInventoryId===right.warehouseInventoryId:key(left.description)&&key(left.description)===key(right.description)));
+    }
     function requestOptions(events = currentEvents()) {
       const ids = new Set(events.map(event=>event.id));
-      const known = new Map(list(cached?.candidates).map(route=>[route.id,route]));
-      const selectedTransferIds=committedIds.filter(id=>{const route=known.get(id);return !route || ids.has(route.fromEventId)&&ids.has(route.toEventId);});
-      return {selectedTransferIds,transferEdits:copy(committedEdits.filter(edit=>!known.has(edit.id)||ids.has(known.get(edit.id).fromEventId)&&ids.has(known.get(edit.id).toEventId))),routeEstimates:estimates(committedEstimates),splitAuthorizedOrigins:committedSplitOrigins.filter(id=>ids.has(id))};
+      const known = new Map([...committedRoutes,...list(cached?.candidates).map(route=>[route.id,route])]);
+      const belongs=id=>{const route=known.get(id);return !!route&&ids.has(route.fromEventId)&&ids.has(route.toEventId);};
+      const selectedTransferIds=committedIds.filter(belongs);
+      return {selectedTransferIds,transferEdits:copy(committedEdits.filter(edit=>belongs(edit.id))),routeEstimates:estimates(committedEstimates),splitAuthorizedOrigins:committedSplitOrigins.filter(id=>ids.has(id)),
+        reviewedOriginEventIds:reviewedOriginsFor(currentEvents()).filter(id=>ids.has(id))};
     }
     async function calculate(events, ids, routes, edits=[],splitAuthorizedOrigins=[]) {
       if (!allowed()) throw new Error('Su usuario no tiene permiso para generar reportes de equipo.');
@@ -84,7 +118,7 @@
       try {
         const result=await calculate(events,request.selectedTransferIds,request.routeEstimates,request.transferEdits,request.splitAuthorizedOrigins);
         if (version!==requestVersion) return cached;
-        cached=result; options.onStatus?.('Plan calculado con el inventario actual. Sólo los trasiegos seleccionados y válidos reducen la renta.'); notify();return result;
+        cached={...result,reviewedOriginEventIds:reviewedOriginsFor(events)}; options.onStatus?.('Plan calculado con el inventario actual. Sólo los trasiegos seleccionados y válidos reducen la renta.'); notify();return cached;
       } catch(error) {
         if(version===requestVersion){cached=null;lastError=error.message;options.onStatus?.(error.message);notify();} return null;
       }
@@ -186,7 +220,7 @@
         if(value!==Number(route.quantity)||text||existing) {
           workEdits=workEdits.filter(edit=>edit.id!==route.id);workEdits.push({id:route.id,quantity:value,note:text});
         }
-        if(value===0)workIds=workIds.filter(id=>id!==route.id);
+        if(value===0){workIds=workIds.filter(id=>id!==route.id);workReviewedOrigins.add(route.fromEventId);}
       }
     }
     function renderEditorPlan() {
@@ -206,6 +240,7 @@
         try {readTransferEdits();}catch(error){input.checked=workIds.includes(route.id);status(error.message,true);return;}
         const edit=editFor(route);
         if(input.checked&&edit?.quantity===0){input.checked=false;status('Indique una cantidad mayor que 0 para incluir este equipo.',true);return;}
+        workReviewedOrigins.add(route.fromEventId);
         const destinations=originDestinations(workIds,workPlan.candidates,route.fromEventId);
         if(input.checked&&destinations.some(id=>id!==route.toEventId)&&(!destinations.includes(route.toEventId)||!workSplitOrigins.includes(route.fromEventId))) {
           input.checked=false;
@@ -221,6 +256,7 @@
       host.querySelectorAll('[data-draft-choose-bundle]').forEach(button=>button.addEventListener('click',()=>{
         try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return;}
         const bundle=list(workPlan.routeBundles)[Number(button.dataset.draftChooseBundle)];if(!bundle||bundle.status!=='ready')return;
+        workReviewedOrigins.add(bundle.fromEventId);
         const remove=new Set(workPlan.candidates.filter(route=>route.fromEventId===bundle.fromEventId).map(route=>route.id));
         const chosen=workPlan.candidates.filter(route=>route.fromEventId===bundle.fromEventId&&route.toEventId===bundle.toEventId&&!route.requiresManualReview&&editFor(route)?.quantity!==0).map(route=>route.id);
         workIds=[...new Set([...workIds.filter(id=>!remove.has(id)),...chosen])];workSplitOrigins=workSplitOrigins.filter(id=>id!==bundle.fromEventId);
@@ -247,7 +283,7 @@
       const helper=presentation();
       if(!workPlan){host.innerHTML='<p>Calculando recomendaciones de trasiego…</p>';total.textContent=`Tienes ${workEvents.length} eventos`;overlay.querySelector('[data-draft-apply]').disabled=true;if(editorOpen)renderEditorPlan();return;}
       if(!helper?.build){host.innerHTML='<p>No se pudo mostrar el trasiego. Actualice la página para cargar la versión actual.</p>';overlay.querySelector('[data-draft-apply]').disabled=true;return;}
-      const view=helper.build(workPlan,workEvents);
+      const view=helper.build({...workPlan,reviewedOriginEventIds:[...workReviewedOrigins]},workEvents);
       total.textContent=`Tienes ${view.eventCount} ${view.eventCount===1?'evento':'eventos'}`;
       const equipment=items=>list(items).length?`<ul>${list(items).map(item=>`<li><strong>${esc(item.quantity)} ×</strong> <span>${esc(item.description)}</span>${item.note?`<small class="equipment-draft-item-note">${esc(item.note)}</small>`:''}</li>`).join('')}</ul>`:'<p>Ninguno.</p>';
       host.innerHTML=list(view.cards).length?list(view.cards).map(card=>`<article class="equipment-draft-recommendation ${card.status==='verify'?'needs-review':''}" data-draft-recommendation="${esc(card.id)}"><div class="equipment-draft-recommendation-heading"><h3><span>${esc(card.fromLabel)} · ${esc(card.fromDayLabel)}</span><span aria-hidden="true">→</span><span>${esc(card.toLabel)} · ${esc(card.toDayLabel)}</span></h3><strong class="equipment-draft-coincidence">${esc(card.percentageLabel)}${card.percentage===null?'':' de coincidencia'}</strong></div><p>${esc(card.recommendation)}</p><div class="equipment-draft-equipment-lists"><section><h4>Equipo que se utilizará</h4>${equipment(card.usedItems)}</section><section><h4>Equipo que no se utilizará</h4>${equipment(card.unusedItems)}</section>${card.showAdditionalItems===false?'':`<section class="equipment-draft-additional"><h4>Equipo adicional para completar el evento</h4>${card.additionalExplanation?`<p class="equipment-draft-additional-note">${esc(card.additionalExplanation)}</p>`:''}${equipment(card.additionalItems)}</section>`}</div></article>`).join(''):`<p>${esc(view.pendingMessage||'No hay un trasiego recomendado con los datos actuales.')}</p>`;
@@ -263,7 +299,7 @@
       host.innerHTML=`<details class="equipment-draft-events" ${workEvents.some(event=>!event.mapUrl||!event.startAt||!event.endAt||!event.equipmentInAt||event.setupApplies!==false&&!event.setupAt)?'open':''}><summary>Horarios, lugares y Google Maps de los eventos</summary><p>El equipo se libera al finalizar o al desmontaje programado, si es posterior; debe llegar antes del montaje. El regreso a bodega permite comprobar otras reservas. Use horarios de Guatemala. Pegue la ubicación de Google Maps y confirme los minutos entre lugares; el enlace no proporciona tráfico ni tiempos automáticos.</p>${workEvents.map((event,index)=>`<fieldset><legend>${esc(event.place||event.name||'Evento')} · ${esc(dateLabelForModal(event.date))}</legend><label>Ubicación<input data-draft-event="${index}" data-draft-field="place" value="${esc(event.place||'')}"></label><label>Ubicación en Google Maps (opcional)<input type="url" inputmode="url" data-draft-event="${index}" data-draft-field="mapUrl" placeholder="https://www.google.com/maps/..." value="${esc(event.mapUrl||'')}"></label><label class="equipment-draft-check"><input type="checkbox" data-draft-event="${index}" data-draft-field="setupApplies" ${event.setupApplies!==false?'checked':''}>Requiere montaje</label>${[['setupAt','Montaje'],['startAt','Inicio del evento'],['endAt','Finalización'],['teardownAt','Desmontaje (opcional)'],['equipmentInAt','Regreso a bodega']].map(([field,label])=>`<label>${label}<input type="datetime-local" data-draft-event="${index}" data-draft-field="${field}" value="${esc(localTime(event[field]))}"></label>`).join('')}</fieldset>`).join('')}<button type="button" data-draft-recalculate>Recalcular con estos datos</button></details><div data-draft-calendar></div><div data-draft-substitutions></div><div data-draft-travel></div><div class="equipment-draft-select"><button type="button" data-draft-select-all>Elegir destinos recomendados</button><button type="button" data-draft-select-none>Quitar todos los trasiegos</button></div><div data-draft-edit-routes></div>`;
       overlay.querySelector('[data-draft-recalculate]').addEventListener('click',()=>recalculate(false));
       overlay.querySelector('[data-draft-select-all]').addEventListener('click',()=>recalculate(true));
-      overlay.querySelector('[data-draft-select-none]').addEventListener('click',()=>{workIds=[];workSplitOrigins=[];recalculate(false);});
+      overlay.querySelector('[data-draft-select-none]').addEventListener('click',()=>{workIds=[];workSplitOrigins=[];list(workPlan?.routeBundles).forEach(bundle=>workReviewedOrigins.add(bundle.fromEventId));recalculate(false);});
       overlay.querySelectorAll('[data-draft-field="setupApplies"]').forEach(input=>{
         const setup=overlay.querySelector(`[data-draft-event="${input.dataset.draftEvent}"][data-draft-field="setupAt"]`);setup.disabled=!input.checked;
         input.addEventListener('change',()=>{if(!input.checked)setup.value='';setup.disabled=!input.checked;});
@@ -345,13 +381,14 @@
       confirmation.querySelector('[data-draft-confirm-cancel]').focus?.();
     }
     function close() {
-      modalVersion++;confirmation?.remove();confirmation=null;overlay?.remove();overlay=null;workEvents=null;workIds=[];workEdits=[];workEstimates=[];workSplitOrigins=[];workPlan=null;workBusy=false;editorOpen=false;lastFocus?.focus?.();
+      modalVersion++;confirmation?.remove();confirmation=null;overlay?.remove();overlay=null;workEvents=null;workIds=[];workEdits=[];workEstimates=[];workSplitOrigins=[];workReviewedOrigins=new Set();workPlan=null;workBusy=false;editorOpen=false;lastFocus?.focus?.();
     }
     function reset() {
       // A new plan must not inherit a pending response or an accepted choice
       // from the discarded one. Closing alone intentionally keeps selections.
       resetVersion++;requestVersion++;close();
       committedIds=[];committedEstimates=[];committedEdits=[];committedSplitOrigins=[];committedExplicit=false;
+      committedRoutes=new Map();committedReviewedOrigins=[];committedReviewScopes=new Map();
       cached=null;cachedKey='';lastError='';openedSourceKey='';initialDraftKey='';lastFocus=null;
       notify();
     }
@@ -380,6 +417,16 @@
         if(updated===false)throw new Error('No se pudieron guardar los cambios del evento. Su selección anterior se conserva.');
         if(updated&&typeof updated.then==='function')throw new Error('La actualización del evento debe aplicarse de forma inmediata. Recargue la página.');
         committedIds=plan.selectedTransfers.map(route=>route.id);committedEstimates=copy(snapshot.estimates);committedEdits=copy(snapshot.edits);committedSplitOrigins=[...snapshot.splitOrigins];committedExplicit=true;cached=null;cachedKey='';
+        const acceptedRouteIds=new Set([...committedIds,...committedEdits.map(edit=>edit.id)]);
+        committedRoutes=new Map([...list(plan.candidates),...list(plan.selectedTransfers)].filter(route=>acceptedRouteIds.has(route.id)).map(route=>[route.id,{id:route.id,fromEventId:route.fromEventId,toEventId:route.toEventId}]));
+        committedReviewedOrigins=[...snapshot.reviewedOrigins];
+        const eventsById=new Map(snapshot.events.map(event=>[event.id,event]));
+        // Include related charts that were present but not yet eligible for a
+        // bundle. Recovering their schedule reopens the comparison; unrelated
+        // charts and later independent batches do not reset the decision.
+        committedReviewScopes=new Map(committedReviewedOrigins.map(id=>[id,{origin:reviewEventKey(eventsById.get(id)),
+          destinations:snapshot.events.filter(event=>event.id!==id&&(sharesReviewedEquipment(eventsById.get(id),event)||list(plan.routeBundles).some(bundle=>bundle.fromEventId===id&&bundle.toEventId===event.id)))
+            .map(destination=>({id:destination.id,key:reviewEventKey(destination)}))}]));
         close();await refresh({force:true});if(generation===resetVersion)options.onStatus?.('Cambios aplicados al plan. Renta y compra usan esta selección; las cargas adicionales siguen siendo recomendaciones. No se registraron salidas físicas.');
       }catch(error){if(overlay&&version===modalVersion)status(error.message,true);}
       finally{if(overlay&&version===modalVersion){setBusy(false);renderPlan();}}
@@ -387,7 +434,7 @@
     function apply() {
       if(workBusy||confirmation||!workPlan||list(workPlan.invalidSelections).length)return;
       try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return;}
-      const version=modalVersion,snapshot={events:copy(workEvents),ids:[...workIds],estimates:copy(workEstimates),edits:copy(workEdits),splitOrigins:[...workSplitOrigins]};
+      const version=modalVersion,snapshot={events:copy(workEvents),ids:[...workIds],estimates:copy(workEstimates),edits:copy(workEdits),splitOrigins:[...workSplitOrigins],reviewedOrigins:[...workReviewedOrigins]};
       if(draftKey()===initialDraftKey)return commit(snapshot,version);
       confirmAction('Hiciste cambios. ¿Estás seguro de que deseas continuar?','Se aplicarán las referencias, cantidades, notas, lugares y horarios editados al plan de trasiego. El servidor comprobará el inventario antes de actualizar la renta. No se registrará una salida física.',()=>commit(snapshot,version));
     }
@@ -395,7 +442,8 @@
       if(overlay)return;
       if(!allowed()){options.onStatus?.('Su usuario no tiene permiso para generar reportes de equipo.');return;}
       workEvents=currentEvents();if(!workEvents.length){options.onStatus?.('Cargue al menos un evento con equipo.');return;}
-      workIds=[...committedIds];workEstimates=copy(committedEstimates);workEdits=copy(committedEdits);workSplitOrigins=[...committedSplitOrigins];openedSourceKey=sourceKey();initialDraftKey=draftKey();lastFocus=doc.activeElement;
+      workIds=[...committedIds];workEstimates=copy(committedEstimates);workEdits=copy(committedEdits);workSplitOrigins=[...committedSplitOrigins];openedSourceKey=sourceKey();lastFocus=doc.activeElement;
+      workReviewedOrigins=new Set(reviewedOriginsFor(workEvents));initialDraftKey=draftKey();
       overlay=doc.createElement('div');overlay.className='equipment-draft-overlay';overlay.innerHTML=`<section role="dialog" aria-modal="true" aria-labelledby="equipmentDraftTransferTitle" class="equipment-draft-dialog"><header><div><h2 id="equipmentDraftTransferTitle">Generar trasiego</h2></div><button type="button" data-draft-close aria-label="Cerrar sin aplicar">×</button></header><div class="equipment-draft-body"><p class="equipment-draft-event-count" data-draft-totals></p><div data-draft-routes></div><button type="button" data-draft-toggle-editor aria-expanded="false" aria-controls="equipmentDraftTransferEditor">Editar trasiego</button><div id="equipmentDraftTransferEditor" data-draft-editor hidden></div></div><footer><p role="status" aria-live="polite" data-draft-status></p><div><button type="button" data-draft-close>Cancelar</button><button type="button" data-draft-apply disabled>Aplicar trasiegos</button></div></footer></section>`;
       doc.body.append(overlay);
       overlay.querySelectorAll('[data-draft-close]').forEach(button=>button.addEventListener('click',close));
