@@ -146,6 +146,89 @@ test("one date/time label can be followed by separate date and hour cells withou
   assert.deepEqual(event.scheduleRefs.startAt, ["xlsx:1:A2", "xlsx:1:B2", "xlsx:1:C2"]);
 });
 
+test("comment-only cells between metadata labels, dates and clocks preserve schedules and the complete source ledger", async () => {
+  const comments = ["B1", "B2", "B3", "D3", "B4", "D4", "B5", "D5", "B6", "D6"];
+  const preview = await previewRows([
+    ["Cliente", null, "Cliente sintetico"], ["Lugar del evento", null, "Salon sintetico"],
+    ["Fecha del evento", null, new Date(Date.UTC(2026, 10, 24)), null, 0],
+    ["Fecha y hora de montaje", null, "23/11/2026", null, "14:15"],
+    ["Fecha y hora de finalización", null, "25/11/2026", null, "01:00"],
+    ["Regreso a bodega", null, "25/11/2026", null, "04:00"], ...equipment
+  ], (sheet) => {
+    sheet.getCell("C3").numFmt = "dd/mm/yyyy";
+    comments.forEach((address) => { sheet.getCell(address).note = `Comentario sintetico ${address}`; });
+  });
+  const event = onlyEvent(preview);
+  assert.equal(event.client, "Cliente sintetico");
+  assert.equal(event.place, "Salon sintetico");
+  assert.equal(event.date, "2026-11-24");
+  assert.equal(event.setupAt, "2026-11-23T14:15");
+  assert.equal(event.startAt, "2026-11-24T00:00");
+  assert.equal(event.endAt, "2026-11-25T01:00");
+  assert.equal(event.equipmentInAt, "2026-11-25T04:00");
+  assert.deepEqual(event.scheduleRefs.setupAt, ["xlsx:1:A4", "xlsx:1:C4", "xlsx:1:E4"]);
+  assert.deepEqual(event.scheduleRefs.startAt, ["xlsx:1:A3", "xlsx:1:C3", "xlsx:1:E3"]);
+  assert.equal(event.sourceCells.find((cell) => cell.address === "E3").value, 0);
+  for (const address of comments) {
+    const cell = preview.sourceCells.find((entry) => entry.address === address);
+    assert.equal(cell.value, "", address);
+    assert.ok(JSON.stringify(cell.note).includes(`Comentario sintetico ${address}`), address);
+    assert.deepEqual(event.sourceImport.sourceCells.find((entry) => entry.ref === cell.ref), cell, address);
+  }
+  assert.equal(verifyEventImport(preview).complete, true);
+  assert.equal(preview.verification.sourceCellCount, preview.verification.representedCellCount);
+});
+
+test("parallel schedules separated by comment-only cells stay with their own event", async () => {
+  const preview = await previewRows([
+    ["Cliente", null, "Cliente sintetico A", null, null, null, "Cliente", null, "Cliente sintetico B"],
+    ["Lugar", null, "Salon sintetico A", null, null, null, "Lugar", null, "Salon sintetico B"],
+    ["Fecha del evento", null, "24/11/2026", null, "18:00", null, "Fecha del evento", null, "25/11/2026", null, "20:00"],
+    ["Montaje", null, "23/11/2026", null, "15:00", null, "Montaje", null, "24/11/2026", null, "16:00"],
+    ["Fecha y hora de finalización", null, "24/11/2026", null, "23:00", null, "Fecha y hora de finalización", null, "26/11/2026", null, "01:00"],
+    ["Regreso a bodega", null, "25/11/2026", null, "02:00", null, "Regreso a bodega", null, "26/11/2026", null, "03:00"],
+    ["Cantidad", null, "Descripción", null, null, null, "Cantidad", null, "Descripción"],
+    [0, null, "Equipo sintetico A", null, null, null, 2, null, "Equipo sintetico B"]
+  ], (sheet) => {
+    for (let row = 1; row <= 6; row++) {
+      for (const column of row > 2 ? ["B", "D", "H", "J"] : ["B", "H"]) {
+        sheet.getCell(`${column}${row}`).note = `Nota sintetica ${column}${row}`;
+      }
+    }
+  });
+  assert.equal(preview.events.length, 2);
+  assert.ok(preview.events.every((event) => event.canImport), JSON.stringify(preview.events.map((event) => event.issues)));
+  assert.deepEqual(preview.events.map((event) => event.client), ["Cliente sintetico A", "Cliente sintetico B"]);
+  assert.deepEqual(preview.events.map((event) => event.setupAt), ["2026-11-23T15:00", "2026-11-24T16:00"]);
+  assert.deepEqual(preview.events.map((event) => event.startAt), ["2026-11-24T18:00", "2026-11-25T20:00"]);
+  assert.deepEqual(preview.events.map((event) => event.endAt), ["2026-11-24T23:00", "2026-11-26T01:00"]);
+  assert.deepEqual(preview.events.map((event) => event.equipmentInAt), ["2026-11-25T02:00", "2026-11-26T03:00"]);
+  assert.deepEqual(preview.events.map((event) => event.sections.flatMap((section) => section.items).map((item) => item.quantity)), [[0], [2]]);
+  assert.deepEqual(preview.events[0].scheduleRefs.setupAt, ["xlsx:1:A4", "xlsx:1:C4", "xlsx:1:E4"]);
+  assert.deepEqual(preview.events[1].scheduleRefs.setupAt, ["xlsx:1:G4", "xlsx:1:I4", "xlsx:1:K4"]);
+  assert.equal(preview.sourceCells.filter((cell) => cell.note).length, 20);
+  assert.equal(verifyEventImport(preview).complete, true);
+  assert.equal(preview.verification.sourceCellCount, preview.verification.representedCellCount);
+});
+
+test("comment-only gaps never turn equipment named Montaje or Inicio and its zero quantity into schedule metadata", async () => {
+  for (const rows of [
+    [["Cantidad", null, "Descripción"], [0, null, "Montaje"], [2, null, "Inicio"]],
+    [["Descripción", null, "Cantidad"], ["Montaje", null, 0], ["Inicio", null, 2]]
+  ]) {
+    const preview = await previewRows(rows, (sheet) => {
+      sheet.getCell("B2").note = "Nota sintetica del cero";
+      sheet.getCell("B3").note = "Nota sintetica del segundo equipo";
+    });
+    const event = onlyEvent(preview);
+    assert.deepEqual(event.sections.flatMap((section) => section.items).map((item) => [item.quantity, item.description]), [[0, "Montaje"], [2, "Inicio"]]);
+    assert.equal(event.setupAt, "");
+    assert.equal(event.startAt, "");
+    assert.equal(preview.sourceCells.filter((cell) => cell.note).length, 2);
+    assert.equal(verifyEventImport(preview).complete, true);
+  }
+});
+
 test("a date value can carry an explicit written or Excel-formatted event clock", async () => {
   const written = onlyEvent(await previewRows([["Fecha del evento", "24/11/2026 6 p.m."], ...equipment]));
   assert.equal(written.startAt, "2026-11-24T18:00");

@@ -143,6 +143,10 @@ function noteText(note) {
   return note ? JSON.stringify(note) : "";
 }
 function metadataInRow(cells) {
+  // Blank cells can carry source comments. Keep them in the document ledger,
+  // but do not let them separate a metadata label from its date or clock.
+  // Testing the text explicitly retains numeric zero, including midnight.
+  cells = cells.filter((cell) => clean(cell.value) !== "");
   const result = [];
   for (let index = 0; index < cells.length; index++) {
     const cell = cells[index], raw = text(cell.value), colon = raw.indexOf(":");
