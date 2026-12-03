@@ -370,7 +370,7 @@ test('integración con registro privado: guardar, detectar faltante, confirmar r
   const pasted = personalizer.parseClipboard('Cantidad\tDescripción\nAUDIO\n3\tConsola sintética\nNota: conservar equipo');
   const make = (id, dates) => personalizer.buildEvent({ ...pasted, id, metadata: { place: 'Lugar de prueba', name: id, type: 'Sintético', setupAt: '2026-10-20T09:00', startAt: '2026-10-20T11:00', endAt: '2026-10-20T16:00', equipmentInAt: '2026-10-21T21:00', ...dates } }, [{ id: 'synthetic-console', name: 'Consola sintética', itemType: 'equipo', category: 'Audio' }]);
   const a = await api.save(make('event-a', {}));
-  await api.save(make('event-b', { setupAt: '2026-10-20T19:00', startAt: '2026-10-20T20:00', endAt: '2026-10-20T23:00', equipmentInAt: '2026-10-21T22:00' }));
+  await api.save(make('event-b', { setupAt: '2026-10-21T19:00', startAt: '2026-10-21T20:00', endAt: '2026-10-21T23:00', equipmentInAt: '2026-10-22T22:00' }));
   let state = await api.refresh();
   assert.equal(state.plan.rows[0].required, 6); assert.equal(state.plan.rows[0].missing, 3);
   assert.equal(state.plan.rows[0].action, 'RENTA');

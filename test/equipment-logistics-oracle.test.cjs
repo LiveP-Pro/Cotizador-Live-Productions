@@ -40,17 +40,17 @@ function feasibility(events, options = {}, stock = 1) {
   function direct(before, after) {
     if (before.id === after.id || !before.endAt || stock <= 0) return null;
     const next = localTime(after.setupAt), end = localTime(before.endAt);
-    const delta = Math.floor((next - 6 * 3600000) / 86400000) - Math.floor((end - 6 * 3600000) / 86400000);
-    if (delta < 0 || delta > 1) return null;
+    const delta = Math.floor((next - 6 * 3600000) / 86400000) - Math.floor((localTime(before.startAt) - 6 * 3600000) / 86400000);
+    if (delta !== 1) return null;
     const specified = options.routeEstimates.find(route => normalizePlace(route.fromPlace) === normalizePlace(before.place) && normalizePlace(route.toPlace) === normalizePlace(after.place));
     if (!specified) return null;
     const minutes = Number(specified.travelMinutes) + Number(specified.handlingMinutes);
-    return end + minutes * 60000 <= next ? { event: after, shared: Math.min(qty(before), qty(after), stock), additional: Math.max(0, qty(after) - qty(before)), minutes, next, delta } : null;
+    return end + minutes * 60000 <= next ? { event: after, coverage: Math.min(qty(before), qty(after)) / qty(before), shared: Math.min(qty(before), qty(after), stock), additional: Math.max(0, qty(after) - qty(before)), minutes, next, delta } : null;
   }
   for (const before of events) {
     const alternatives = events.map(after => direct(before, after)).filter(value => value?.shared > 0);
-    const better = (a, b) => a.shared > b.shared || a.shared === b.shared && (a.additional < b.additional
-      || a.additional === b.additional && (a.minutes < b.minutes || a.minutes === b.minutes && a.delta === 0 && b.delta === 0 && a.next < b.next));
+    const better = (a, b) => a.coverage > b.coverage || a.coverage === b.coverage && (a.shared > b.shared || a.shared === b.shared && (a.additional < b.additional
+      || a.additional === b.additional && a.minutes < b.minutes));
     const frontier = alternatives.filter(a => !alternatives.some(b => b !== a && better(b, a)));
     if (frontier.length === 1) primary.set(before.id, frontier[0].event.id);
   }
@@ -104,7 +104,7 @@ test("oráculo independiente compara 160 agendas pequeñas con cobertura exhaust
   for (let sample = 0; sample < 160; sample += 1) {
     const length = 2 + next(3), stock = next(4);
     const events = Array.from({ length }, (_, index) => {
-      const start = next(6) * 4;
+      const start = next(18) * 4;
       return event(`case-${sample}-${index}`, start, start + 1 + next(3) * 4, 1 + next(2));
     });
     const expected = exhaustiveFleet(events, {}, stock), plan = planningFor(events, stock);
@@ -119,7 +119,7 @@ test("oráculo independiente compara 160 agendas pequeñas con cobertura exhaust
 });
 
 test("una unidad recorre A → B → C sin crear tres unidades ni rentar", () => {
-  const events = [event("a", 0, 1), event("b", 4, 5), event("c", 8, 9)];
+  const events = [event("a", 0, 1), event("b", 28, 29), event("c", 56, 57)];
   const row = rowFor(events), plan = row.planning;
   assert.equal(plan.requiredFleet, 1); assert.equal(plan.rentalPotential, 0);
   assert.equal(plan.routes.length, 2);
@@ -128,7 +128,7 @@ test("una unidad recorre A → B → C sin crear tres unidades ni rentar", () =>
 });
 
 test("se busca A → C aunque B esté intercalado y siga ocupado", () => {
-  const events = [event("a", 0, 1), event("b", 1, 20), event("c", 4, 5)];
+  const events = [event("a", 0, 1), event("b", 1, 44), event("c", 28, 29)];
   const plan = planningFor(events, 2);
   assert.equal(plan.requiredFleet, 2); assert.equal(plan.rentalPotential, 0);
   assert.ok(plan.routes.some(route => route.fromEventId === "a" && route.toEventId === "c"));
@@ -136,7 +136,7 @@ test("se busca A → C aunque B esté intercalado y siga ocupado", () => {
 });
 
 test("la misma unidad origen no abastece dos destinos simultáneos", () => {
-  const events = [event("a", 0, 1), event("b", 4, 8), event("c", 4, 8)];
+  const events = [event("a", 0, 1), event("b", 28, 32), event("c", 28, 32)];
   const plan = planningFor(events, 1);
   assert.equal(plan.requiredFleet, 3); assert.equal(plan.rentalPotential, 2);
   assert.equal(plan.routes.length, 0, "destinos empatados requieren elección manual");
@@ -148,12 +148,12 @@ test("la misma unidad origen no abastece dos destinos simultáneos", () => {
 
 test("una elección manual resuelve el empate de un origen sin duplicar la asignación del segundo", () => {
   const events = [event("a", 0, 1, 1, { place: "Sede A" }), event("b", 0, 1, 1, { place: "Sede B" }),
-    event("c", 4, 5, 1, { place: "Sede C" }), event("d", 4, 5, 1, { place: "Sede D" })];
+    event("c", 28, 29, 1, { place: "Sede C" }), event("d", 28, 29, 1, { place: "Sede D" })];
   const routeEstimates = [
     { fromPlace: "Sede A", toPlace: "Sede C", travelMinutes: 60, handlingMinutes: 120 },
     { fromPlace: "Sede A", toPlace: "Sede D", travelMinutes: 60, handlingMinutes: 120 },
     { fromPlace: "Sede B", toPlace: "Sede C", travelMinutes: 60, handlingMinutes: 120 },
-    { fromPlace: "Sede B", toPlace: "Sede D", travelMinutes: 500, handlingMinutes: 120 }
+    { fromPlace: "Sede B", toPlace: "Sede D", travelMinutes: 2000, handlingMinutes: 120 }
   ];
   const pending = planningFor(events, 2, { routeEstimates });
   assert.equal(pending.requiredFleet, 3, "el origen A tiene dos alternativas empatadas");
@@ -165,7 +165,7 @@ test("una elección manual resuelve el empate de un origen sin duplicar la asign
 });
 
 test("sin existencia no se propone trasladar una unidad ficticia de bodega", () => {
-  const events = [event("a", 0, 1), event("b", 4, 5), event("c", 8, 9)];
+  const events = [event("a", 0, 1), event("b", 28, 29), event("c", 56, 57)];
   const row = rowFor(events, 0);
   assert.equal(row.planning.requiredFleet, 3); assert.equal(row.planning.rentalPotential, 3);
   assert.deepEqual(row.transfers, []); assert.deepEqual(row.planning.routes, []);
@@ -173,7 +173,7 @@ test("sin existencia no se propone trasladar una unidad ficticia de bodega", () 
 });
 
 test("un trasiego confirmado permanece fijo aunque una ruta alternativa permitiría reutilizar más", () => {
-  const events = [event("a", 0, 1), event("middle", 4, 5), event("b", 8, 9)];
+  const events = [event("a", 0, 1), event("middle", 28, 29), event("b", 56, 57)];
   const transfer = { id: "fixed-a-b", status: "confirmed", fromEventId: "a", toEventId: "b", travelMinutes: 0, handlingMinutes: 120,
     items: [{ warehouseInventoryId: "oracle-unit", quantity: 1 }] };
   assert.equal(planningFor(events, 1).requiredFleet, 1);
@@ -182,8 +182,8 @@ test("un trasiego confirmado permanece fijo aunque una ruta alternativa permitir
   checkAllocationConservation(events, plan, 1);
 });
 
-test("las sedes y tiempos de transporte cambian la factibilidad con la misma fecha", () => {
-  const origin = event("a", 0, 1, 1, { place: "SALÓN Á" }), destination = event("b", 3, 4, 1, { place: "  salón a " });
+test("las sedes y tiempos de transporte cambian la factibilidad entre días consecutivos", () => {
+  const origin = event("a", 20, 23, 1, { place: "SALÓN Á" }), destination = event("b", 26, 27, 1, { place: "  salón a " });
   assert.equal(planningFor([origin, destination], 1).requiredFleet, 1);
   destination.place = "Otra sede";
   const slow = { fromPlace: origin.place, toPlace: destination.place, travelMinutes: 61, handlingMinutes: 120 };
@@ -195,7 +195,7 @@ test("las sedes y tiempos de transporte cambian la factibilidad con la misma fec
 test("una unión de renta y bodega mantiene toda la cadena confirmada en la unidad propia", () => {
   // Lexical order deliberately puts the rental predecessor first. A greedy
   // root-first decomposition must not let it consume the owned B→C handoff.
-  const events = [event("a-rental", 0, 1), event("z-owned", 0, 1), event("b", 8, 9, 2), event("c", 12, 13)];
+  const events = [event("a-rental", 0, 1), event("z-owned", 0, 1), event("b", 32, 33, 2), event("c", 60, 61)];
   const route = (id, fromEventId, toEventId) => ({ id, status: "confirmed", fromEventId, toEventId, travelMinutes: 0, handlingMinutes: 120,
     items: [{ warehouseInventoryId: "oracle-unit", quantity: 1 }] });
   const plan = planningFor(events, 1, { transfers: [route("fixed-a-b", "z-owned", "b"), route("fixed-b-c", "b", "c")] });

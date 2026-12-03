@@ -55,6 +55,52 @@
     if (aliases.length > 1) return { status: "ambiguous", item: null, candidates: aliases };
     return { status: "unmatched", item: null, candidates: suggestions(description, items) };
   }
+  // Explicitly scoped to one unchanged inventory snapshot. Callers create a
+  // new resolver for each calculation; no index survives a stock refresh.
+  // Keep resolve() above as the legacy path (including its fast explicit ID
+  // lookup), so existing browser callers do not build an index per line.
+  function createResolver(rawItems) {
+    const items = (Array.isArray(rawItems) ? rawItems : []).filter(item => item && !item.archived && text(item.id));
+    const byId = new Map(), byName = new Map(), byAlias = new Map();
+    const append = (map, name, item) => {
+      if (!name) return;
+      if (!map.has(name)) map.set(name, []);
+      map.get(name).push(item);
+    };
+    const indexed = items.map(item => {
+      const name = normalizeName(item.name), aliases = new Set(approvedAliases(item).map(normalizeName));
+      if (!byId.has(String(item.id))) byId.set(String(item.id), item);
+      append(byName, name, item);
+      for (const alias of aliases) append(byAlias, alias, item);
+      return { item, name, aliases, tokens: new Set(name.split(/[^a-z0-9]+/)) };
+    });
+    function indexedSuggestions(description, limit = 8) {
+      const tokens = normalizeName(description).split(/[^a-z0-9]+/).filter(token => token.length > 1);
+      if (!tokens.length) return [];
+      return indexed.map(entry => ({ ...entry, score: tokens.filter(token => entry.tokens.has(token)).length }))
+        .filter(entry => entry.score > 0).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+        .slice(0, limit).map(entry => entry.item);
+    }
+    function indexedResolve(line) {
+      const description = normalizeName(line?.description ?? line?.name), explicitId = text(line?.warehouseInventoryId);
+      if (explicitId) {
+        const item = byId.get(explicitId);
+        if (!item) return { status: "stale_id", item: null, candidates: indexedSuggestions(description) };
+        if (normalizeName(item.name) === description) return { status: "id", item, candidates: [item] };
+        if (namesFor(item).includes(description)) return { status: "approved_alias", item, candidates: [item] };
+        if (identityConfirmed(line, item)) return { status: "confirmed_id", item, candidates: [item] };
+        return { status: "identity_conflict", item: null, candidates: [item, ...indexedSuggestions(description).filter(entry => entry !== item)] };
+      }
+      const exact = description ? byName.get(description) || [] : [];
+      if (exact.length === 1) return { status: "exact", item: exact[0], candidates: [...exact] };
+      if (exact.length > 1) return { status: "ambiguous", item: null, candidates: [...exact] };
+      const aliases = description ? byAlias.get(description) || [] : [];
+      if (aliases.length === 1) return { status: "approved_alias", item: aliases[0], candidates: [...aliases] };
+      if (aliases.length > 1) return { status: "ambiguous", item: null, candidates: [...aliases] };
+      return { status: "unmatched", item: null, candidates: indexedSuggestions(description) };
+    }
+    return Object.freeze({ resolve: indexedResolve, suggestions: indexedSuggestions });
+  }
   function itemType(item) {
     const explicit = text(item?.itemType).toLowerCase();
     if (["equipo", "consumible"].includes(explicit)) return explicit;
@@ -82,5 +128,5 @@
     return { itemType: currentType, pending: warnings.length > 0, warnings, suggestedType,
       confirmed: classificationConfirmed(item) };
   }
-  return Object.freeze({ normalizeName, approvedAliases, namesFor, resolve, suggestions, itemType, classification, classificationConfirmed, identityConfirmed });
+  return Object.freeze({ normalizeName, approvedAliases, namesFor, resolve, createResolver, suggestions, itemType, classification, classificationConfirmed, identityConfirmed });
 });

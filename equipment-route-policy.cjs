@@ -24,12 +24,14 @@ function calendarPair(from, to, localTime) {
   const fromOperationalAt = from.startAt || neededAt(from);
   const fromDate = localDate(fromOperationalAt, localTime), toDate = localDate(toAt, localTime);
   const difference = fromDate && toDate ? (Date.parse(`${toDate}T00:00Z`) - Date.parse(`${fromDate}T00:00Z`)) / DAY : null;
-  const allowed = difference !== null && (difference === 0 || difference === 1);
+  const allowed = difference === 1;
   return { fromEventId: from.id, toEventId: to.id, fromDate, toDate, fromOperation: "release", toOperation: to.setupApplies === false ? "event" : "setup",
     fromAt, fromOperationalAt, releaseDate: localDate(fromAt, localTime), toAt, dayDifference: difference, allowed,
     reason: difference === null ? "Falta la fecha del evento de origen o del montaje de destino."
-      : allowed ? difference === 0 ? "Traslado dentro del mismo día operativo." : "Traslado al día consecutivo, incluyendo el montaje en su fecha real."
-        : difference < 0 ? "El destino es anterior a la liberación del origen." : "No se permite saltar días en un trasiego directo; revise la secuencia diaria." };
+      : allowed ? "Traslado al día consecutivo, incluyendo el montaje en su fecha real."
+        : difference < 0 ? "El destino es anterior al día operativo del origen."
+          : difference === 0 ? "El trasiego requiere el día operativo siguiente; no se permiten rutas del mismo día."
+            : "No se permite saltar días en un trasiego directo; revise la secuencia diaria." };
 }
 function dominatesVector(a, b, relation = "greater") {
   const ids = new Set([...Object.keys(a), ...Object.keys(b)]); let strict = false;
@@ -42,6 +44,10 @@ function dominatesVector(a, b, relation = "greater") {
 }
 function sameVector(a, b) { return !dominatesVector(a, b) && !dominatesVector(b, a) && [...new Set([...Object.keys(a), ...Object.keys(b)])].every(id => Math.abs((a[id] || 0) - (b[id] || 0)) <= eps); }
 function better(a, b) {
+  // Choose the greatest reusable fraction of the origin's full kit before
+  // looking at stock-capped quantities or travel. A short trip must not make
+  // a 10% match replace a feasible 100% match when stock caps their vectors.
+  if (Math.abs(a.sourceCoverage - b.sourceCoverage) > eps) return a.sourceCoverage > b.sourceCoverage;
   const av = a.transferableVector || a.sharedVector, bv = b.transferableVector || b.sharedVector;
   if (dominatesVector(av, bv)) return true;
   if (!sameVector(av, bv)) return false;
@@ -49,9 +55,7 @@ function better(a, b) {
   if (!sameVector(a.additionalVector, b.additionalVector)) return false;
   if (a.timing.requiredMinutes < b.timing.requiredMinutes - eps) return true;
   if (Math.abs(a.timing.requiredMinutes - b.timing.requiredMinutes) > eps) return false;
-  // With otherwise identical same-day handoffs, take the first operational
-  // opportunity so A→B→C remains possible instead of bypassing B.
-  return a.dayDifference === 0 && b.dayDifference === 0 && a.toAt < b.toAt;
+  return false;
 }
 function limitedVector(vector, remaining) {
   return Object.fromEntries(Object.entries(vector).flatMap(([id, quantity]) => {

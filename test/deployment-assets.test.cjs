@@ -46,6 +46,15 @@ test("every root script and stylesheet referenced by the shipped page is copied 
   assert.deepEqual(assets.filter(asset => !omitted.has(asset)), ["equipment-name-picker.css", "equipment-name-picker.js"]);
 });
 
+test("every direct local server dependency ships in the production image", () => {
+  const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
+  const copies = rootCopies(fs.readFileSync(path.join(root, "Dockerfile"), "utf8"));
+  const dependencies = [...server.matchAll(/require\(["']\.\/([^/"']+)["']\)/g)].map(match => match[1]);
+  assert.ok(dependencies.includes("equipment-plan-response.cjs"));
+  assert.deepEqual(dependencies.filter(file => !fs.existsSync(path.join(root, file))), []);
+  assert.deepEqual(dependencies.filter(file => !copies.has(file)), [], "A missing server dependency prevents production from starting");
+});
+
 function staticHandler(directory) {
   const serverSource = fs.readFileSync(path.join(root, "server.js"), "utf8");
   const start = serverSource.indexOf("function serveStatic(");
@@ -85,7 +94,7 @@ test("the shipped static handler serves every page script and stylesheet without
   const privateFiles = [
     "cotizador-auth.json", "usuarios-live.json", "inventory-initial-state.json",
     "live-users.cjs", "live-users.js", "live-users.css", "scripts/live-users-admin.cjs",
-    "live-warehouse-access.cjs", "server.js", "platform-server.js",
+    "live-warehouse-access.cjs", "server.js", "platform-server.js", "equipment-plan-response.cjs",
     "luxury/lib/live-auth.cjs", "data/cotizador-auth.json", "data/usuarios-live.json",
     ".equipment-private/usuarios-live.json", "assets/cotizador-auth.json"
   ];

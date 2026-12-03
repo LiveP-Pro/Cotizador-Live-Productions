@@ -69,13 +69,13 @@ function documentHarness() {
 }
 
 function sourceEvent(index = 0, quantity = 3) {
-  const hour = 8 + index * 4; const at = value => `2026-11-25T${String(value).padStart(2,"0")}:00`;
+  const hour = 8 + index * 4; const at = value => `2026-11-${25 + index}T${String(value).padStart(2,"0")}:00`;
   const cells = [{ sheet: `Sintética ${index}`, row: 1, column: 1, address: "A1", ref: `current:${index}:A1`, value: quantity, note: "Nota literal  " },
     { sheet: `Sintética ${index}`, row: 1, column: 2, address: "B1", ref: `current:${index}:B1`, value: "Unidad sintética" }];
-  return { id: `source-${index}`, name: `Cliente sintético ${index}`, client: `Cliente sintético ${index}`, place: "Sede sintética", type: "Prueba", date: "2026-11-25",
-    setupApplies: true, setupAt: at(hour), startAt: at(hour), endAt: at(hour+1), equipmentInAt: "2026-11-26T12:00", notes: "  Nota original  ", sourceCells: copy(cells),
+  return { id: `source-${index}`, name: `Cliente sintético ${index}`, client: `Cliente sintético ${index}`, place: "Sede sintética", type: "Prueba", date: `2026-11-${25 + index}`,
+    setupApplies: true, setupAt: at(hour), startAt: at(hour), endAt: at(hour+1), equipmentInAt: "2026-11-28T12:00", notes: "  Nota original  ", sourceCells: copy(cells),
     sourceImport: { fileName: "Fuente actual sintética.xlsx", format: "xlsx", sha256: `bytes-${index}`, sheet: `Sintética ${index}`, block: `table-${index}`,
-      sourceBlockKey: `table-${index}`, sourceCells: copy(cells), metadata: { parsedDate: "2026-11-25", client: `Cliente sintético ${index}`, place: "Sede sintética" } },
+      sourceBlockKey: `table-${index}`, sourceCells: copy(cells), metadata: { parsedDate: `2026-11-${25 + index}`, client: `Cliente sintético ${index}`, place: "Sede sintética" } },
     sections: [{ id: `section-${index}`, title: "Pruebas", notes: [" Nota de sección "], sourceCells: copy(cells),
       rows: [{ type: "item", quantity, description: "Unidad sintética", sourceItemIndex: 0, cells: copy(cells) }, { type: "note", description: "Nota literal del cuadro" }],
       items: [{ id: `line-${index}`, warehouseInventoryId: "synthetic-unit", description: "Unidad sintética", quantity, sourceCells: copy(cells) }] }] };

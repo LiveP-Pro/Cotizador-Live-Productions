@@ -11,8 +11,9 @@ function inventory(quantity = 3, movements = [], itemType = "equipo") {
   return { savedAt: "synthetic-current", state: { items: [{ id: "synthetic-unit", name: "Unidad sintética", category: "Pruebas", quantity, itemType }], movements } };
 }
 function event(id, quantity = 3, hour = 8, extra = {}) {
-  const at = (value) => `2026-11-25T${String(value).padStart(2, "0")}:00`;
-  return { id, name: `Prueba ${id}`, place: "Sede sintética", status: "confirmed", setupAt: at(hour), startAt: at(hour), endAt: at(hour + 1), equipmentInAt: "2026-11-26T12:00",
+  const day = 25 + Math.floor((hour - 8) / 4);
+  const at = (value) => `2026-11-${day}T${String(value).padStart(2, "0")}:00`;
+  return { id, name: `Prueba ${id}`, place: "Sede sintética", status: "confirmed", setupAt: at(hour), startAt: at(hour), endAt: at(hour + 1), equipmentInAt: "2026-11-28T12:00",
     warehouseDispatchId: `dispatch-${id}`, sections: [{ id: `section-${id}`, title: "Pruebas", notes: ["  Nota literal á  "], rows: [{ type: "header", description: "ENCABEZADO" }],
       items: [{ id: `line-${id}`, description: "Unidad sintética", warehouseInventoryId: "synthetic-unit", quantity, sourceCells: [{ ref: "B3", value: String(quantity) }] }] }], ...extra };
 }
@@ -24,7 +25,7 @@ function chainIds(result, order) { return order.slice(0, -1).flatMap((from, inde
 test("sin selección la demanda conserva su faltante y las rutas siguen siendo propuestas", () => {
   const result = analyze([event("a"), event("b", 3, 12), event("c", 3, 16)], inventory(), { routeEstimates: estimates });
   assert.equal(row(result).demand, 9); assert.equal(row(result).baselineRequired, 9); assert.equal(row(result).required, 9);
-  assert.equal(row(result).rental, 6); assert.equal(result.candidates.length, 3); assert.equal(result.selectedTransfers.length, 0);
+  assert.equal(row(result).rental, 6); assert.equal(result.candidates.length, 2); assert.equal(result.selectedTransfers.length, 0);
   assert.ok(result.candidates.every((candidate) => candidate.status === "ready" && !candidate.selected));
 });
 
@@ -67,7 +68,8 @@ test("los estimados sin revisión se muestran pero seleccionarlos no reduce la r
 });
 
 test("las rutas usan origen y destino dirigidos, con transporte y preparación comprobables", () => {
-  const events = [event("a", 3, 8, { place: "Sede A" }), event("b", 3, 12, { place: "Sede B" })];
+  const events = [event("a", 3, 8, { place: "Sede A", setupAt: "2026-11-25T22:00", startAt: "2026-11-25T22:00", endAt: "2026-11-25T23:00" }),
+    event("b", 3, 12, { place: "Sede B", setupAt: "2026-11-26T02:00", startAt: "2026-11-26T02:00", endAt: "2026-11-26T03:00" })];
   const manual = [{ fromPlace: "sede a", toPlace: "SEDE B", travelMinutes: 120, handlingMinutes: 30 }];
   const result = analyze(events, inventory(), { routeEstimates: manual }); const candidate = result.candidates[0];
   assert.equal(candidate.travelSource, "user"); assert.equal(candidate.requiredMinutes, 150); assert.equal(candidate.slackMinutes, 30);

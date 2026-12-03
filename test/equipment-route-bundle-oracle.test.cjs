@@ -16,8 +16,9 @@ function line(id, quantity, extra = {}) {
   return { id: `line-${id}`, warehouseInventoryId: id, description: `Referencia sintética ${id}`, quantity, ...extra };
 }
 function event(id, setup, end, items, extra = {}) {
-  return { id, name: `Evento sintético ${id}`, place: `Sede ${id}`, date: "2026-11-25", setupApplies: true,
-    setupAt: at(setup), startAt: at(setup + 0.5), endAt: at(end), equipmentInAt: "2026-11-26T12:00",
+  // Origins are on day 1 and the afternoon destinations on day 2.
+  return { id, name: `Evento sintético ${id}`, place: `Sede ${id}`, date: `2026-11-${setup >= 14 ? 26 : 25}`, setupApplies: true,
+    setupAt: at(setup).replace("2026-11-25", `2026-11-${setup >= 14 ? 26 : 25}`), startAt: at(setup + 0.5).replace("2026-11-25", `2026-11-${setup >= 14 ? 26 : 25}`), endAt: at(end).replace("2026-11-25", `2026-11-${setup >= 14 ? 26 : 25}`), equipmentInAt: "2026-11-27T12:00",
     coordinates: { lat: 14.6 + (id === "E" ? 0.01 : 0), lng: -90.5 },
     mapUrl: `https://www.google.com/maps?q=${14.6 + (id === "E" ? 0.01 : 0)},-90.5`,
     sourceCells: literalCells(id), sourceImport: { fileName: "Prueba sintética actual.xlsx", sourceCells: literalCells(id) },

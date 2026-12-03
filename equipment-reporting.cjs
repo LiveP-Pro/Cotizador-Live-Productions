@@ -164,6 +164,7 @@ function warehouseRows(inventory) {
 function outsideReservationConflicts(events, details, inventory, storedEvents) {
   const included = new Set(events.map(event => event.id));
   const byId = new Map((inventory.state || inventory).items.filter(item => item && !item.archived).map(item => [String(item.id), item]));
+  const inventoryResolver = EquipmentIdentity.createResolver([...byId.values()]);
   const window = event => {
     const start = localTime(eventReservationStartAt(event));
     const returned = localTime(event.equipmentInAt);
@@ -189,7 +190,7 @@ function outsideReservationConflicts(events, details, inventory, storedEvents) {
       const purchased = resolveEquipmentPurchasedLine(outside, line, inventory);
       if (effectiveEquipmentProcurementChoice(purchased, inventory)) continue;
       const resolved = purchased !== line ? byId.get(String(purchased.warehouseInventoryId))
-        : EquipmentIdentity.resolve(line, [...byId.values()]).item;
+        : inventoryResolver.resolve(line).item;
       if (!resolved || !selectedByReference.has(String(resolved.id))) continue;
       const id = String(resolved.id);
       quantities.set(id, (quantities.get(id) || 0) + Number(line.quantity));
@@ -237,6 +238,7 @@ function createEquipmentReportModel(payload, inventory, options = {}) {
   // bounds, identity and stock are recalculated against the server warehouse.
   // Actual agenda decisions are server-only.
   const stocks = warehouseRows(inventory), byId = new Map(stocks.map(item => [item.id, item]));
+  const inventoryResolver = EquipmentIdentity.createResolver((inventory.state || inventory).items);
   const pending = [], details = [], sourceCells = [], preservedRows = [];
   const metadataNames = { setupAt: "Fecha y hora de montaje", startAt: "Fecha y hora de inicio", endAt: "Fecha y hora de finalización", equipmentInAt: "Regreso a bodega" };
   for (const event of events) {
@@ -259,7 +261,7 @@ function createEquipmentReportModel(payload, inventory, options = {}) {
         const effectiveChoice = effectiveEquipmentProcurementChoice(purchasedLine, inventory);
         const resolved = purchasedLine !== line
           ? { item: (inventory.state || inventory).items.find(item => !item.archived && String(item.id) === String(purchasedLine.warehouseInventoryId)) }
-          : EquipmentIdentity.resolve(line, (inventory.state || inventory).items);
+          : inventoryResolver.resolve(line);
         details.push({ eventId: event.id, event: event.place || event.name || event.id, date: event.date || "", sectionIndex, itemIndex,
           category: line.inventoryCategory || line.category || section.title || "", quantity: Number(line.quantity), description: line.description,
           warehouseInventoryId: line.warehouseInventoryId || "", resolvedInventoryId: !effectiveChoice && resolved.item ? String(resolved.item.id) : "", notes: list(line.notes).join("\n") || line.notes || line.observations || "",

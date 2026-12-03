@@ -73,8 +73,10 @@ function documentHarness() {
 }
 
 function fixtureEvents() {
-  return [8, 12, 16].map((hour, index) => ({ id: `event-${index}`, name: `Evento ${index}`, place: "Sede sintética", date: "2026-11-25", setupApplies: true,
-    setupAt: `2026-11-25T${String(hour).padStart(2, "0")}:00`, startAt: `2026-11-25T${String(hour).padStart(2, "0")}:00`, endAt: `2026-11-25T${String(hour + 1).padStart(2, "0")}:00`, equipmentInAt: "2026-11-26T12:00",
+  // Daily legs stay eligible while delayed returns keep the unselected stock
+  // occupied, so every rental and conservation assertion still exercises reuse.
+  return [8, 12, 16].map((hour, index) => ({ id: `event-${index}`, name: `Evento ${index}`, place: "Sede sintética", date: `2026-11-${25 + index}`, setupApplies: true,
+    setupAt: `2026-11-${25 + index}T${String(hour).padStart(2, "0")}:00`, startAt: `2026-11-${25 + index}T${String(hour).padStart(2, "0")}:00`, endAt: `2026-11-${25 + index}T${String(hour + 1).padStart(2, "0")}:00`, equipmentInAt: "2026-11-28T12:00",
     sections: [{ id: `section-${index}`, title: "Pruebas", notes: ["  Nota literal  "], items: [{ id: `line-${index}`, warehouseInventoryId: "synthetic-unit", description: "Unidad sintética", quantity: 3 }] }] }));
 }
 function fixtureInventory(quantity = 3) { return { savedAt: "synthetic-current", state: { items: [{ id: "synthetic-unit", name: "Unidad sintética", category: "Pruebas", itemType: "equipo", quantity }], movements: [] } }; }

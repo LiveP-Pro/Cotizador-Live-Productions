@@ -15,6 +15,7 @@ const { createEquipmentEventStore, calculateEquipmentAvailability, normalizeEven
 const EquipmentIdentity = require("./equipment-identity.js");
 const EquipmentHandoffs = require("./equipment-handoffs.js");
 const { createEquipmentReportModel, createEquipmentTransferReportModel, createEquipmentPlanningReportModel, createEquipmentMasterWorkbook, renderEquipmentReportHtml, renderEquipmentPlanningReportHtml } = require("./equipment-reporting.cjs");
+const { createEquipmentPlanResponse } = require("./equipment-plan-response.cjs");
 const { parseEventFile } = require("./equipment-event-import.cjs");
 const LiveAccess = require("./live-access.js");
 const { createLiveUserStore, isDeveloperIdentity } = require("./live-users.cjs");
@@ -59,7 +60,7 @@ const equipmentCatalogOverridesBackupPath = path.join(dataDir, "catalogo-requeri
 const equipmentServiceSourcesDir = path.join(dataDir, "fuentes-requerimiento-equipo");
 const maxBodyBytes = 100 * 1024 * 1024;
 const quoteSequenceStart = 10760n;
-const warehouseAssetVersion = "20261203-event-flow-02";
+const warehouseAssetVersion = "20261203-next-day-reports-03";
 const maxWarehouseImportBytes = 15 * 1024 * 1024;
 let activeWarehouseImports = 0;
 const equipmentServiceImportPreviews = new Map();
@@ -813,7 +814,7 @@ async function downloadProvisionalEquipmentReport(payload, response) {
   const model = format === "html" ? createEquipmentPlanningReportModel(payload, inventory, reportOptions)
     : mode === "transfer" ? createEquipmentTransferReportModel(payload, inventory, reportOptions) : createEquipmentReportModel(payload, inventory, reportOptions);
   if (mode === "plan") {
-    jsonResponse(response, 200, { ...model.draftLogistics, reportMeta: {
+    jsonResponse(response, 200, { ...createEquipmentPlanResponse(model.draftLogistics), reportMeta: {
       counts: model.counts, pending: model.pending, inventorySavedAt: model.inventorySavedAt
     }, revision: current.revision, inventorySavedAt: model.inventorySavedAt, productionMutations: 0 });
     return;

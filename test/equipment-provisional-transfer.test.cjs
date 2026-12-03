@@ -68,7 +68,8 @@ test("trasiego provisional muestra propuestas revisables sin acreditar rutas no 
 
 test("un intervalo insuficiente entre eventos queda sin propuesta hasta revisar tiempos de ruta", () => {
   const { events, inventory } = fixture();
-  Object.assign(events[1], { date: "2026-11-05", setupAt: "2026-11-05T20:00", startAt: "2026-11-05T21:00", endAt: "2026-11-05T22:00", equipmentInAt: "2026-11-06T00:00" });
+  Object.assign(events[0], { endAt: "2026-11-05T23:00" });
+  Object.assign(events[1], { date: "2026-11-06", setupAt: "2026-11-06T01:00", startAt: "2026-11-06T02:00", endAt: "2026-11-06T03:00", equipmentInAt: "2026-11-06T05:00" });
   const model = reporting.createEquipmentTransferReportModel({ events }, inventory);
   assert.equal(model.transferRoutes.length, 0, "two available hours cannot satisfy default three-hour logistics");
   assert.equal(model.rentalTransferRoutes.length, 0);

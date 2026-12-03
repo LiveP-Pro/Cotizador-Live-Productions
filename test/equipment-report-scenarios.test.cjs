@@ -62,7 +62,8 @@ test("regreso a bodega y preparación permiten reutilización sin sumar todos lo
 
 test("un intervalo insuficiente no ahorra renta y una ruta de minutos revisados sí puede hacerlo", () => {
   const { events, inventory } = fixture();
-  Object.assign(events[1], { date: "2026-11-25", setupAt: "2026-11-25T21:00", startAt: "2026-11-25T22:00", endAt: "2026-11-25T23:00", equipmentInAt: "2026-11-26T02:00" });
+  Object.assign(events[0], { endAt: "2026-11-25T23:00" });
+  Object.assign(events[1], { date: "2026-11-26", setupAt: "2026-11-26T00:00", startAt: "2026-11-26T01:00", endAt: "2026-11-26T02:00", equipmentInAt: "2026-11-26T04:00" });
   const ordinary = build(events, inventory);
   assert.equal(audioRow(ordinary).rentWithoutTransfer, 2); assert.equal(audioRow(ordinary).rentWithTransfer, 2);
   assert.equal(ordinary.transferRoutes.length, 0);
@@ -70,7 +71,7 @@ test("un intervalo insuficiente no ahorra renta y una ruta de minutos revisados 
   assert.equal(audioRow(reviewed).rentWithTransfer, 0);
   assert.equal(reviewed.transferRoutes[0].requiresTimeConfirmation, false);
   assert.equal(reviewed.transferRoutes[0].travelMinutes, 0);
-  events[1].setupAt = "2026-11-25T19:00";
+  events[1].setupAt = "2026-11-25T22:00";
   const overlapping = build(events, inventory, { routeEstimates: [{ fromPlace: events[0].place, toPlace: events[1].place, travelMinutes: 0, handlingMinutes: 0 }] });
   assert.equal(audioRow(overlapping).rentWithTransfer, 2);
   assert.equal(overlapping.transferRoutes.length, 0);

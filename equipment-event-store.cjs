@@ -123,15 +123,16 @@ function resolveEquipmentPurchasedLine(event, line, inventory) {
     itemType: equipmentIdentity.itemType(item) };
 }
 
-function eventItemQuantity(event, id, inventory) {
+function eventItemQuantity(event, id, inventory, suppliedResolver) {
   const items = (inventory?.state || inventory || {}).items || [];
+  const resolver = suppliedResolver || equipmentIdentity.createResolver(items);
   return lineObjects(event).filter((rawLine) => {
     const line = resolveEquipmentPurchasedLine(event, rawLine, inventory);
     if (effectiveEquipmentProcurementChoice(line, inventory)) return false;
     // A received purchase link is server-side evidence, independent of a
     // renamed description. Unconfirmed legacy IDs must pass normal identity.
     const resolved = line !== rawLine ? items.find((item) => !item.archived && String(item.id) === String(line.warehouseInventoryId))
-      : equipmentIdentity.resolve(line, items).item;
+      : resolver.resolve(line).item;
     return resolved && String(resolved.id) === id;
   }).reduce((sum, line) => sum + line.quantity, 0);
 }
@@ -413,7 +414,7 @@ function buildEquipmentLogisticsPlan(row, reservations, confirmedTransfers, opti
     mandatoryShortage, confirmedOwnedPeak, physicalConflict, allActiveEventCount: reservations.length, plannedEventCount: scopedReservations.length };
 }
 
-function validateTransfer(transfer, events, inventory, others = []) {
+function validateTransfer(transfer, events, inventory, others = [], suppliedResolver) {
   if (transfer.fromEventId === transfer.toEventId) throw invalid("El trasiego debe enlazar dos eventos diferentes.");
   const from = events.find((event) => event.id === transfer.fromEventId && event.status !== "cancelled");
   const to = events.find((event) => event.id === transfer.toEventId && event.status !== "cancelled");
@@ -434,13 +435,14 @@ function validateTransfer(transfer, events, inventory, others = []) {
     throw invalid("El trasiego no tiene tiempo suficiente para desmontaje, transporte y preparación antes del siguiente montaje.");
   }
   const items = (inventory?.state || inventory || {}).items || [];
+  const resolver = suppliedResolver || equipmentIdentity.createResolver(items);
   for (const line of transfer.items) {
     const id = line.warehouseInventoryId;
     const item = items.find((entry) => String(entry.id) === id && !entry.archived);
     if (!item || equipmentIdentity.itemType(item) === "consumible") throw invalid("El trasiego requiere un equipo vigente no consumible del inventario.");
     if (equipmentIdentity.classification(item).pending) throw invalid("Revise y confirme la clasificación del equipo en Contabilidad antes de confirmar el trasiego.");
-    const sourceQuantity = eventItemQuantity(from, id, inventory);
-    const destinationQuantity = eventItemQuantity(to, id, inventory);
+    const sourceQuantity = eventItemQuantity(from, id, inventory, resolver);
+    const destinationQuantity = eventItemQuantity(to, id, inventory, resolver);
     let outgoing = line.quantity; let incoming = line.quantity;
     for (const other of others) {
       if (other.id === transfer.id || other.status === "cancelled") continue;
@@ -644,6 +646,8 @@ function calculateEquipmentAvailability(events, inventory, options = {}) {
   }
   const inventoryById = new Map((state.items || []).filter((item) => item && !item.archived).map((item) => [String(item.id), item]));
   const currentInventoryItems = [...inventoryById.values()];
+  const inventoryResolver = equipmentIdentity.createResolver(currentInventoryItems);
+  const originalInventoryResolver = equipmentIdentity.createResolver(state.items);
   const movements = state.movements || [];
   const stock = new Map();
   for (const item of inventoryById.values()) {
@@ -668,7 +672,7 @@ function calculateEquipmentAvailability(events, inventory, options = {}) {
   const invalidTransfers = [];
   for (const transfer of options.transfers || []) {
     if (transfer.status === "cancelled") continue;
-    try { validateTransfer(transfer, activeEvents, inventory, options.transfers); confirmedTransfers.push(transfer); }
+    try { validateTransfer(transfer, activeEvents, inventory, options.transfers, originalInventoryResolver); confirmedTransfers.push(transfer); }
     catch (error) { invalidTransfers.push({ id: transfer.id, message: error.message }); }
   }
   const physicalHolds = new Map();
@@ -722,7 +726,7 @@ function calculateEquipmentAvailability(events, inventory, options = {}) {
       const line = resolveEquipmentPurchasedLine(event, rawLine, inventory);
       const explicit = effectiveEquipmentProcurementChoice(line, inventory);
       const identity = line !== rawLine ? { status: "purchase_receipt", item: inventoryById.get(String(line.warehouseInventoryId)), candidates: [] }
-        : equipmentIdentity.resolve(line, currentInventoryItems);
+        : inventoryResolver.resolve(line);
       const item = !explicit && identity.item;
       const id = item ? String(item.id) : "";
       const classification = item ? equipmentIdentity.classification(item) : null;
@@ -793,7 +797,7 @@ function calculateEquipmentAvailability(events, inventory, options = {}) {
       if (hold.start > to) continue;
       let reservation = row.events.find((entry) => entry.eventId === hold.event.id);
       if (!reservation) {
-        const amount = eventItemQuantity(hold.event, row.warehouseInventoryId, inventory);
+        const amount = eventItemQuantity(hold.event, row.warehouseInventoryId, inventory, originalInventoryResolver);
         reservation = { eventId: hold.event.id, name: hold.event.name || "Evento", place: hold.event.place || "", quantity: amount,
           setupAt: eventReservationStartAt(hold.event), operationalNeededAt: routePolicy.neededAt(hold.event), setupApplies: hold.event.setupApplies, startAt: hold.event.startAt || "", endAt: hold.event.endAt || "", equipmentInAt: hold.event.equipmentInAt || "",
           alreadyDispatched: hold.quantity, pendingLogistics: false };

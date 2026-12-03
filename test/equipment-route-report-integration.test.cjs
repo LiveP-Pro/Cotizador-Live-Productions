@@ -9,12 +9,12 @@ function fixture() {
     {id:'own-consume',name:'Consumible sintético',category:'Insumos',itemType:'consumible',quantity:3}
   ],movements:[]}};
   const event=(id,hour,extra,consume,mapUrl)=>{
-    const at=h=>`2026-11-25T${String(h).padStart(2,'0')}:00`;
+    const at=h=>`2026-11-${id === "B" ? 25 : 26}T${String(h).padStart(2,'0')}:00`;
     const items=[{quantity:2,description:'Audio sintético',warehouseInventoryId:'own-audio'},
       {quantity:extra,description:'Extra sintético',warehouseInventoryId:'own-extra'},
       {quantity:consume,description:'Consumible sintético',warehouseInventoryId:'own-consume'}];
     const cells=items.flatMap((item,i)=>[{ref:`${id}!A${i+1}`,sheet:id,address:`A${i+1}`,value:item.quantity},{ref:`${id}!B${i+1}`,sheet:id,address:`B${i+1}`,value:item.description}]);
-    return {id,status:'draft',name:id,place:`Sede ${id}`,mapUrl,date:'2026-11-25',setupAt:at(hour),startAt:at(hour+1),endAt:at(hour+3),equipmentInAt:'2026-11-26T12:00',
+    return {id,status:'draft',name:id,place:`Sede ${id}`,mapUrl,date:`2026-11-${id === "B" ? 25 : 26}`,setupAt:at(hour),startAt:at(hour+1),endAt:at(hour+3),equipmentInAt:'2026-11-27T12:00',
       sourceCells:cells,sourceImport:{metadata:{original:id},sourceCells:cells},sections:[{title:'Cuadro original',items,rows:items.map((item,index)=>({type:'item',...item,sourceItemIndex:index,cells:cells.slice(index*2,index*2+2)}))}]};
   };
   const events=[event('B',8,0,2,'https://www.google.com/maps?q=14,-90'),event('E',17,1,4,'https://www.google.com/maps?q=14.01,-90.01')];

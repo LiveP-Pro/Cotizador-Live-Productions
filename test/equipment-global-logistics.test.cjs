@@ -11,11 +11,11 @@ function inventory(quantity = 3, movements = [], itemType = "equipo") {
 }
 function event(id, quantity = 1, extra = {}) {
   return { id, status: "confirmed", place: "Sede sintética", name: id, warehouseDispatchId: `dispatch-${id}`,
-    setupAt: "2026-10-20T08:00", startAt: "2026-10-20T09:00", endAt: "2026-10-20T10:00", equipmentInAt: "2026-10-20T20:00",
+    setupAt: "2026-10-20T08:00", startAt: "2026-10-20T09:00", endAt: "2026-10-20T10:00", equipmentInAt: "2026-10-22T20:00",
     sections: [{ id: `section-${id}`, title: "Pruebas", notes: ["Nota literal"], items: [{ id: `line-${id}`, warehouseInventoryId: "global-unit", quantity, description: "Unidad global sintética" }] }], ...extra };
 }
 function later(id, quantity = 1, extra = {}) {
-  return event(id, quantity, { setupAt: "2026-10-20T14:00", startAt: "2026-10-20T15:00", endAt: "2026-10-20T16:00", equipmentInAt: "2026-10-20T22:00", ...extra });
+  return event(id, quantity, { setupAt: "2026-10-21T14:00", startAt: "2026-10-21T15:00", endAt: "2026-10-21T16:00", equipmentInAt: "2026-10-22T22:00", ...extra });
 }
 function plan(events, stock = inventory(), options = {}) {
   return calculateEquipmentAvailability(events, stock, { now: NOW, ...options });
@@ -59,7 +59,8 @@ test("un evento anterior que aún ocupa equipo sí conserva su reserva al cambia
 
 test("un trasiego confirmado conserva destinos fuera del período y no presta sus unidades durante la espera", () => {
   const destination = later("future-destination", 1, { setupAt: "2026-10-28T14:00", startAt: "2026-10-28T15:00", endAt: "2026-10-28T16:00", equipmentInAt: "2026-10-28T22:00" });
-  const result = row([event("origin"), destination, later("middle")], inventory(1), { from: "2026-10-20", to: "2026-10-20", transfers: [route("fixed", "origin", destination.id)] });
+  const middle = later("middle", 1, { setupAt: "2026-10-20T14:00", startAt: "2026-10-20T15:00", endAt: "2026-10-20T16:00", equipmentInAt: "2026-10-20T22:00" });
+  const result = row([event("origin"), destination, middle], inventory(1), { from: "2026-10-20", to: "2026-10-20", transfers: [route("fixed", "origin", destination.id)] });
   assert.equal(result.planning.requiredFleet, 2); assert.equal(result.planning.rentalPotential, 1);
   assert.equal(result.planning.plannedEventCount, 3);
   assert.deepEqual(result.transfers, []);
@@ -139,20 +140,20 @@ test("ni una ruta de duración cero puede confirmar una unidad que no existe", (
 
 test("editar un evento no puede superponer dos rutas ya confirmadas sin stock para ambas", (t) => {
   const store = storeFor(t);
-  const a = event("a"); const b = later("b", 1, { equipmentInAt: "2026-10-20T17:00" });
-  const c = event("c", 1, { setupAt: "2026-10-21T08:00", startAt: "2026-10-21T09:00", endAt: "2026-10-21T10:00", equipmentInAt: "2026-10-21T20:00" });
-  const d = later("d", 1, { setupAt: "2026-10-21T14:00", startAt: "2026-10-21T15:00", endAt: "2026-10-21T16:00", equipmentInAt: "2026-10-21T22:00" });
+  const a = event("a", 1, { equipmentInAt: "2026-10-20T20:00" }); const b = later("b", 1, { equipmentInAt: "2026-10-21T17:00" });
+  const c = event("c", 1, { setupAt: "2026-10-22T08:00", startAt: "2026-10-22T09:00", endAt: "2026-10-22T10:00", equipmentInAt: "2026-10-22T20:00" });
+  const d = later("d", 1, { setupAt: "2026-10-23T14:00", startAt: "2026-10-23T15:00", endAt: "2026-10-23T16:00", equipmentInAt: "2026-10-23T22:00" });
   const saved = [a, b, c, d].map((entry) => store.putEvent(entry.id, { event: entry }));
   store.putTransfer("first", route("first", "a", "b"), "Prueba", inventory(1));
   store.putTransfer("second", route("second", "c", "d"), "Prueba", inventory(1));
-  const edited = { ...b, equipmentInAt: "2026-10-21T20:00" };
+  const edited = { ...b, equipmentInAt: "2026-10-22T20:00" };
   assert.throws(() => store.putEvent("b", { event: edited, expectedUpdatedAt: saved[1].event.updatedAt }, "Prueba", inventory(1)), { statusCode: 409 });
-  assert.equal(store.readEvents().events.find((entry) => entry.id === "b").equipmentInAt, "2026-10-20T17:00");
+  assert.equal(store.readEvents().events.find((entry) => entry.id === "b").equipmentInAt, "2026-10-21T17:00");
 });
 
 test("una entrada rentada no roba la continuación de una cadena propia confirmada al compartir evento", () => {
   const rentedStart = event("a-rental"); const ownedStart = event("z-owned");
-  const shared = later("shared", 2); const final = later("final", 1, { setupAt: "2026-10-20T20:00", startAt: "2026-10-20T21:00", endAt: "2026-10-20T22:00", equipmentInAt: "2026-10-21T12:00" });
+  const shared = later("shared", 2); const final = later("final", 1, { setupAt: "2026-10-22T20:00", startAt: "2026-10-22T21:00", endAt: "2026-10-22T22:00", equipmentInAt: "2026-10-23T12:00" });
   const result = row([rentedStart, ownedStart, shared, final], inventory(1), { routeEstimates: [{ fromPlace: "Sede sintética", toPlace: "Sede sintética", travelMinutes: 0, handlingMinutes: 120 }], transfers: [route("owned-in", "z-owned", "shared"), route("owned-out", "shared", "final")] });
   assert.equal(result.planning.requiredFleet, 2); assert.equal(result.planning.rentalPotential, 1);
   assert.equal(result.planning.mandatoryShortage, 0); assert.equal(result.planning.physicalConflict, false); assert.equal(result.planning.optimal, true);

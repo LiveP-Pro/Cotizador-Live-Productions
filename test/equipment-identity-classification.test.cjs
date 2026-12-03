@@ -156,9 +156,9 @@ test("an estimated or reviewed route cannot reduce a confirmed reservation short
   const inventory = { items: [{ id: "unit", name: "Unidad sintética de ruta", itemType: "equipo", quantity: 3 }], movements: [] };
   const sections = [{ title: "Prueba", items: [{ description: "Unidad sintética de ruta", quantity: 3, warehouseInventoryId: "unit" }] }];
   const events = [{ id: "a", place: "Lugar A", date: "2026-11-05", setupAt: "2026-11-05T08:00", startAt: "2026-11-05T09:00",
-    endAt: "2026-11-05T10:00", equipmentInAt: "2026-11-05T23:00", sections },
-  { id: "b", place: "Lugar B", date: "2026-11-05", setupAt: "2026-11-05T14:00", startAt: "2026-11-05T15:00",
-    endAt: "2026-11-05T18:00", equipmentInAt: "2026-11-05T20:00", sections }];
+    endAt: "2026-11-05T10:00", equipmentInAt: "2026-11-07T23:00", sections },
+  { id: "b", place: "Lugar B", date: "2026-11-06", setupAt: "2026-11-06T14:00", startAt: "2026-11-06T15:00",
+    endAt: "2026-11-06T18:00", equipmentInAt: "2026-11-07T20:00", sections }];
   const before = JSON.stringify({ events, inventory });
   const options = { from: "2026-11-02", to: "2026-11-08", now: Date.parse(confirmedAt) };
   let result = calculateEquipmentAvailability(events, inventory, options);

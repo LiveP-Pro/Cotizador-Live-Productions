@@ -55,13 +55,21 @@
     const confirmed = flatten(plan.actualTransfers, true);
     const selectedOrigins = new Set([...selected, ...confirmed].map(route => route.fromEventId));
     const reviewedOrigins = new Set(list(plan.reviewedOriginEventIds).map(text));
-    const conditionalPairs = pairs.filter(pair => pair.allowed === true && pair.timing?.feasible === true
+    const consecutivePair = pair => {
+      const from = byEvent.get(text(pair.fromEventId)) || {}, to = byEvent.get(text(pair.toEventId)) || {};
+      const fromDate = localDate(from.startAt || pair.fromOperationalAt || pair.fromDate || from.date);
+      const toDate = localDate(to.setupApplies === false ? to.startAt || pair.toAt || pair.toDate : to.setupAt || pair.toAt || pair.toDate);
+      return fromDate && toDate && Date.parse(`${toDate}T00:00Z`) - Date.parse(`${fromDate}T00:00Z`) === 86400000;
+    };
+    const conditionalPairs = pairs.filter(pair => pair.allowed === true && consecutivePair(pair) && pair.timing?.feasible === true
       && Object.values(pair.transferableVector || {}).some(quantity => positive(quantity)) && !selectedOrigins.has(text(pair.fromEventId)));
     const conditionalDestinations = [];
+    const highestCoverageByOrigin = new Map();
     for (const origin of new Set(conditionalPairs.map(pair => pair.fromEventId))) {
       const options = conditionalPairs.filter(pair => pair.fromEventId === origin && pair.sourceCoverage !== null && pair.sourceCoverage !== undefined
         && Number.isFinite(Number(pair.sourceCoverage)) && Number(pair.sourceCoverage) >= 0 && Number(pair.sourceCoverage) <= 1);
       const highest = Math.max(...options.map(pair => Number(pair.sourceCoverage)));
+      if (Number.isFinite(highest)) highestCoverageByOrigin.set(text(origin), highest);
       // This is a conditional recommendation by the server's measured source
       // coverage, not a new automatic route policy or an inventory credit.
       // Different physical references may make vectors incomparable; a unique
@@ -94,6 +102,12 @@
       const bundle = bundles[bundleIndex], key = pairKey(bundle.fromEventId, bundle.toEventId);
       if (selectedOrigins.has(text(bundle.fromEventId)) || reviewedOrigins.has(text(bundle.fromEventId)) || bundle.status === "blocked") continue;
       const recommended = bundle.recommended === true;
+      const highestCoverage = highestCoverageByOrigin.get(text(bundle.fromEventId));
+      const coverage = bundle.sourceCoverage ?? bundle.comparison?.sourceCoverage;
+      // An older plan may still mark a lower-score route as recommended.
+      // Keep the brief report to the highest measured match per origin; this
+      // view does not select that route or alter any stock/rental quantities.
+      if (highestCoverage !== undefined && Number.isFinite(Number(coverage)) && Number(coverage) < highestCoverage - 1e-9) continue;
       // A conditional card uses the server's unique highest source coverage
       // and physical quantity caps. It is not a selection or rental credit.
       const conditional = !recommended && bundle.timing?.feasible === true && conditionalKeys.has(key);
@@ -112,7 +126,7 @@
       const fromDate = localDate(from.startAt || comparison.fromOperationalAt || bundle.fromDate || comparison.fromDate || from.date);
       const toDate = localDate(to.setupApplies === false ? to.startAt || comparison.toAt || bundle.toDate || comparison.toDate : to.setupAt || comparison.toAt || bundle.toDate || comparison.toDate);
       const difference = fromDate && toDate ? (Date.parse(`${toDate}T00:00Z`) - Date.parse(`${fromDate}T00:00Z`)) / 86400000 : null;
-      if (difference === null || difference < 0 || difference > 1 || comparison.allowed === false
+      if (difference !== 1 || comparison.allowed === false
         || bundle.timing?.feasible === false || comparison.timing?.feasible === false) { omitted = true; continue; }
       const used = new Map();
       for (const item of value.routes) {

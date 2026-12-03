@@ -124,7 +124,7 @@ function functionSource(name) {
 }
 function apiHarness(input) {
   const state = { allowed: true, queue: 0, reads: 0, stores: 0, pdfs: [] };
-  const context = vm.createContext({ ...reporting, ...require("../equipment-event-store.cjs"), EquipmentIdentity: require("../equipment-identity.js"), console, URL, Buffer, Date, Intl, path, os, fsp,
+  const context = vm.createContext({ ...reporting, ...require("../equipment-plan-response.cjs"), ...require("../equipment-event-store.cjs"), EquipmentIdentity: require("../equipment-identity.js"), console, URL, Buffer, Date, Intl, path, os, fsp,
     readWarehouseInventory: () => { state.reads += 1; return JSON.parse(JSON.stringify(input.inventory)); },
     equipmentEventStore: { readEvents: () => ({ events: [], transfers: [], revision: 7 }), putEvent: () => { state.stores += 1; throw Error("No operational writes allowed"); } },
     requireAuth: (_request, response) => { if (!state.allowed) { response.writeHead(403, {}); response.end("Permission denied"); } return state.allowed; },
@@ -150,6 +150,8 @@ test("the existing authorized endpoint returns one plan for JSON, PDF, HTML and 
   assert.equal(first.status, 200); assert.equal(harness.state.queue, 0);
   const plan = JSON.parse(first.body); assert.equal(plan.rows.find(row => row.warehouseInventoryId === "own-current").shortage, 6);
   assert.equal(plan.productionMutations, 0); assert.equal(plan.originalInventory, undefined); assert.equal(plan.revision, 7);
+  assert.equal(plan.rows[0].planning, undefined, "The JSON view omits redundant allocation copies");
+  assert.deepEqual(plan.events[0].sourceCells, input.events[0].sourceCells, "The original source cells remain complete");
   const selectedTransferIds = [plan.candidates[0].id], payload = { ...basePayload, selectedTransferIds, expectedSnapshotId: plan.snapshotId };
   const applied = JSON.parse((await harness.request({ ...payload, mode: "plan", format: "json" })).body);
   assert.equal(applied.rows.find(row => row.warehouseInventoryId === "own-current").shortage, 3);

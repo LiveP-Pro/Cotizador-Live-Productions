@@ -6,7 +6,7 @@ const Engine = require("../equipment-event-store.cjs");
 const now = Date.parse("2026-11-24T12:00:00Z");
 const at = (hour) => `2026-11-25T${String(hour).padStart(2, "0")}:00`;
 const item = (id, quantity) => ({ id: `line-${id}`, warehouseInventoryId: id, description: `Sintético ${id}`, quantity });
-const event = (id, start, end, items, extra = {}) => ({ id, name: `Evento ${id}`, place: `Sede ${id}`, setupAt: at(start), startAt: at(start), endAt: at(end), equipmentInAt: "2026-11-26T12:00",
+const event = (id, start, end, items, extra = {}) => ({ id, name: `Evento ${id}`, place: `Sede ${id}`, setupAt: at(start).replace("2026-11-25", `2026-11-${start >= 14 ? 26 : 25}`), startAt: at(start).replace("2026-11-25", `2026-11-${start >= 14 ? 26 : 25}`), endAt: at(end).replace("2026-11-25", `2026-11-${start >= 14 ? 26 : 25}`), equipmentInAt: "2026-11-27T12:00",
   sections: [{ id: `s-${id}`, title: "Categoría sintética", notes: ["  Nota literal\n"], rows: [{ type: "header", description: "Encabezado" }], items }], ...extra });
 const inventory = (quantities) => ({ savedAt: "fixture-actual", state: { items: Object.entries(quantities).map(([id, quantity]) => ({ id, name: `Sintético ${id}`, quantity, itemType: "equipo" })), movements: [] } });
 const estimates = (events) => events.flatMap(from => events.filter(to => from.id !== to.id).map(to => ({ fromPlace: from.place, toPlace: to.place, travelMinutes: 10, handlingMinutes: 10, distanceKm: to.id === "E" ? 1 : 100 })));
@@ -66,12 +66,12 @@ test("la normalización conserva distancia manual cero y rechaza distancia negat
 });
 
 test("el camión respeta un desmontaje posterior al fin del evento y no sale con el equipo antes de tiempo", () => {
-  const b = event("B", 8, 10, [item("console", 1)], { teardownAt: at(15) });
+  const b = event("B", 8, 10, [item("console", 1)], { teardownAt: "2026-11-26T15:00" });
   const e = event("E", 14, 16, [item("console", 1)]); const stock = inventory({ console: 1 });
   const blocked = analyze([b, e], stock);
-  assert.equal(blocked.candidates.length, 0); assert.equal(blocked.routeBundles[0].status, "blocked"); assert.equal(blocked.routeBundles[0].timing.departureAt, at(15));
-  const later = { ...e, setupAt: at(16), startAt: at(16), endAt: at(18) };
-  const ready = analyze([b, later], stock); assert.equal(ready.candidates.length, 1); assert.equal(ready.candidates[0].departureAt, at(15));
+  assert.equal(blocked.candidates.length, 0); assert.equal(blocked.routeBundles[0].status, "blocked"); assert.equal(blocked.routeBundles[0].timing.departureAt, "2026-11-26T15:00");
+  const later = { ...e, setupAt: "2026-11-26T16:00", startAt: "2026-11-26T16:00", endAt: "2026-11-26T18:00" };
+  const ready = analyze([b, later], stock); assert.equal(ready.candidates.length, 1); assert.equal(ready.candidates[0].departureAt, "2026-11-26T15:00");
   const applied = analyze([b, later], stock, { selectedTransferIds: ready.candidates.map(route => route.id) });
   assert.equal(applied.rows[0].rental, 0); assert.equal(applied.invalidSelections.length, 0);
   const invalid = analyze([{ ...b, teardownAt: at(9) }, e], stock);
@@ -84,10 +84,10 @@ test("una salida de bodega anterior al montaje adelanta el bloqueo de la carga a
   const previous = event("C", 4, 5, [item("lamp", 1)], { equipmentInAt: at(7) });
   const events = [b, e, previous];
   // Isolate the warehouse preload window: C cannot carry the lamp directly
-  // to E (720 travel minutes exceed its 660-minute window). Its warehouse
+  // to E (2160 travel minutes exceed its 2100-minute window). Its warehouse
   // return at 07:00 plus preparation leaves it unavailable for B's 08:00
   // departure, although it would be ready for B's 10:00 montage.
-  const routeEstimates = estimates(events).map(route => route.fromPlace === previous.place && route.toPlace === e.place ? { ...route, travelMinutes: 720 } : route);
+  const routeEstimates = estimates(events).map(route => route.fromPlace === previous.place && route.toPlace === e.place ? { ...route, travelMinutes: 2160 } : route);
   const plan = analyze(events, inventory({ console: 2, lamp: 1 }), { routeEstimates });
   const route = plan.routeBundles.find(bundle => bundle.fromEventId === "B" && bundle.toEventId === "E");
   assert.equal(route.recommended, true); assert.equal(route.preloadItems[0].holdFrom, at(8)); assert.equal(route.preloadItems[0].quantity, 0);

@@ -24,7 +24,7 @@ COPY scripts/live-users-admin.cjs ./scripts/
 COPY equipment-event-store.cjs equipment-event-personalizer.js equipment-event-personalizer.css equipment-extras-library.js equipment-extras-library.css equipment-workspace.js equipment-workspace.css ./
 COPY equipment-name-picker.js equipment-name-picker.css ./
 COPY equipment-identity.js equipment-document-audit.js equipment-planner.js equipment-planner.css equipment-batch-events.js equipment-batch-events.css equipment-event-import.cjs equipment-reporting.cjs ./
-COPY equipment-report-viewer.js equipment-report-viewer.css ./
+COPY equipment-report-viewer.js equipment-report-viewer.css equipment-plan-response.cjs ./
 COPY equipment-handoffs.js ./
 COPY equipment-import-identity.js equipment-pdf-ocr.cjs equipment-draft-logistics.js equipment-draft-transfers.js equipment-draft-transfers.css ./
 COPY equipment-location.js equipment-route-bundles.cjs equipment-route-policy.cjs ./

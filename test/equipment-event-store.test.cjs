@@ -113,14 +113,14 @@ test("three warehouse units and five simultaneous requested units produce exactl
 });
 
 test("nonoverlapping reusable events reuse stock and propose transfers only with logistics margin", () => {
-  const dates = { setupAt: "2026-03-10T18:00", startAt: "2026-03-10T19:00", endAt: "2026-03-10T21:00", equipmentInAt: "2026-03-10T22:00" };
-  const row = mainRow(plan([event("a", 3), event("b", 3, dates)]));
+  const dates = { setupAt: "2026-03-11T02:00", startAt: "2026-03-11T03:00", endAt: "2026-03-11T05:00", equipmentInAt: "2026-03-11T06:00" };
+  const row = mainRow(plan([event("a", 3, { endAt: "2026-03-10T23:00", equipmentInAt: "2026-03-11T00:00" }), event("b", 3, dates)]));
   assert.equal(row.quantity, 6); assert.equal(row.required, 3); assert.equal(row.missing, 0);
   assert.equal(row.action, "DISPONIBLE"); assert.equal(row.transfers[0].quantity, 3); assert.equal(row.transfers[0].availableMinutes, 180);
   assert.equal(row.transfers[0].requiresConfirmation, true);
-  const close = { ...dates, setupAt: "2026-03-10T16:30" };
-  assert.equal(mainRow(plan([event("a", 3), event("b", 3, close)])).transfers.length, 0);
-  assert.equal(mainRow(plan([event("a", 3), event("b", 3, close)])).missing, 3);
+  const close = { ...dates, setupAt: "2026-03-11T00:30" };
+  assert.equal(mainRow(plan([event("a", 3, { endAt: "2026-03-10T23:00", equipmentInAt: "2026-03-11T00:00" }), event("b", 3, close)])).transfers.length, 0);
+  assert.equal(mainRow(plan([event("a", 3, { endAt: "2026-03-10T23:00", equipmentInAt: "2026-03-11T00:00" }), event("b", 3, close)])).missing, 3);
 });
 
 test("reusable equipment needs two hours after warehouse return before a new normal assignment", () => {
@@ -338,8 +338,8 @@ function transfer(id = "route-a", fromEventId = "from", toEventId = "to", amount
   return { id, fromEventId, toEventId, items: [{ warehouseInventoryId: "unit-a", quantity: amount }], travelMinutes: 60, handlingMinutes: 120 };
 }
 function overlappingPair() {
-  return [event("from", 3, { equipmentInAt: "2026-03-10T20:00" }), event("to", 3, {
-    setupAt: "2026-03-10T18:00", startAt: "2026-03-10T19:00", endAt: "2026-03-10T21:00", equipmentInAt: "2026-03-10T22:00"
+  return [event("from", 3, { endAt: "2026-03-10T23:00", equipmentInAt: "2026-03-11T04:00" }), event("to", 3, {
+    setupAt: "2026-03-11T02:00", startAt: "2026-03-11T03:00", endAt: "2026-03-11T05:00", equipmentInAt: "2026-03-11T06:00"
   })];
 }
 
@@ -391,7 +391,7 @@ test("transfer rejects impossible chronology, insufficient transport, unknown id
 test("event edits that invalidate a confirmed route are rejected until the route is cancelled", (t) => {
   const { store } = setup(t); const pair = overlappingPair(); const saved = pair.map((evt) => store.putEvent(evt.id, { event: evt }));
   const route = store.putTransfer("route-a", transfer(), "Persona", stock());
-  const edited = structuredClone(pair[0]); edited.endAt = "2026-03-10T16:00";
+  const edited = structuredClone(pair[0]); edited.endAt = "2026-03-11T00:00";
   assert.throws(() => store.putEvent(edited.id, { event: edited, expectedUpdatedAt: saved[0].event.updatedAt }, "Persona", stock()), { statusCode: 409 });
   assert.equal(store.readEvents().events[0].endAt, pair[0].endAt);
   store.cancelTransfer("route-a", { expectedUpdatedAt: route.transfer.updatedAt });
@@ -418,7 +418,7 @@ test("inventory changes invalidate unsafe transfer plans rather than silently re
 test("three-event transfer chains share physical units without undercounting the peak", (t) => {
   const { store } = setup(t);
   const pair = overlappingPair(); pair[0].equipmentInAt = "2026-03-12T20:00"; pair[1].equipmentInAt = "2026-03-12T22:00";
-  const third = event("third", 3, { setupAt: "2026-03-11T10:00", startAt: "2026-03-11T12:00", endAt: "2026-03-11T15:00", equipmentInAt: "2026-03-13T16:00" });
+  const third = event("third", 3, { setupAt: "2026-03-12T10:00", startAt: "2026-03-12T12:00", endAt: "2026-03-12T15:00", equipmentInAt: "2026-03-13T16:00" });
   [...pair, third].forEach((evt) => store.putEvent(evt.id, { event: evt }));
   store.putTransfer("route-a", transfer(), "Persona", stock());
   store.putTransfer("route-b", transfer("route-b", "to", "third"), "Persona", stock());
@@ -440,7 +440,7 @@ test("a confirmed handoff does not retain a false source reservation after the d
 
 test("confirmed chains remain exact when the first event's scheduled return is later than all following returns", (t) => {
   const { store } = setup(t); const pair = overlappingPair(); pair[0].equipmentInAt = "2026-03-15T20:00"; pair[1].equipmentInAt = "2026-03-12T22:00";
-  const third = event("third", 3, { setupAt: "2026-03-11T10:00", startAt: "2026-03-11T12:00", endAt: "2026-03-11T15:00", equipmentInAt: "2026-03-12T16:00" });
+  const third = event("third", 3, { setupAt: "2026-03-12T10:00", startAt: "2026-03-12T12:00", endAt: "2026-03-12T15:00", equipmentInAt: "2026-03-12T16:00" });
   [...pair, third].forEach((evt) => store.putEvent(evt.id, { event: evt }));
   store.putTransfer("route-a", transfer(), "Persona", stock());
   store.putTransfer("route-b", transfer("route-b", "to", "third"), "Persona", stock());
@@ -451,7 +451,7 @@ test("confirmed chains remain exact when the first event's scheduled return is l
 test("a confirmed direct handoff keeps units occupied continuously during the gap before destination setup", (t) => {
   const { store } = setup(t);
   const source = event("from", 3, { setupAt: "2026-03-10T06:00", startAt: "2026-03-10T07:00", endAt: "2026-03-10T08:00", equipmentInAt: "2026-03-10T10:00" });
-  const destination = event("to", 3, { setupAt: "2026-03-10T16:00", startAt: "2026-03-10T18:00", endAt: "2026-03-10T20:00", equipmentInAt: "2026-03-10T22:00" });
+  const destination = event("to", 3, { setupAt: "2026-03-11T16:00", startAt: "2026-03-11T18:00", endAt: "2026-03-11T20:00", equipmentInAt: "2026-03-11T22:00" });
   const middle = event("middle", 3, { setupAt: "2026-03-10T13:00", startAt: "2026-03-10T13:15", endAt: "2026-03-10T13:45", equipmentInAt: "2026-03-10T14:00" });
   [source, destination, middle].forEach((evt) => store.putEvent(evt.id, { event: evt }));
   assert.equal(mainRow(plan(store.readEvents().events)).missing, 0, "ordinary returns would allow warehouse reuse before confirming the handoff");
@@ -478,7 +478,7 @@ test("draft availability preview is read only and replaces the same event id ins
 test("a partial handoff holds only its confirmed quantity during the gap", (t) => {
   const { store } = setup(t);
   const source = event("from", 5, { setupAt: "2026-03-10T06:00", startAt: "2026-03-10T07:00", endAt: "2026-03-10T08:00", equipmentInAt: "2026-03-10T10:00" });
-  const destination = event("to", 3, { setupAt: "2026-03-10T18:00", startAt: "2026-03-10T19:00", endAt: "2026-03-10T20:00", equipmentInAt: "2026-03-10T22:00" });
+  const destination = event("to", 3, { setupAt: "2026-03-11T18:00", startAt: "2026-03-11T19:00", endAt: "2026-03-11T20:00", equipmentInAt: "2026-03-11T22:00" });
   const middle = event("middle", 3, { setupAt: "2026-03-10T13:00", startAt: "2026-03-10T13:30", endAt: "2026-03-10T14:00", equipmentInAt: "2026-03-10T15:00" });
   [source, destination, middle].forEach((evt) => store.putEvent(evt.id, { event: evt }));
   assert.equal(mainRow(plan(store.readEvents().events, stock(5))).missing, 0);
@@ -511,12 +511,13 @@ test("physically dispatched transfer units remain occupied after the last destin
   assert.equal(row.available, 3); assert.equal(row.required, 3); assert.equal(row.missing, 0); assert.equal(row.action, "DISPONIBLE");
 });
 
-test("even zero-time transfer inputs cannot create a reservation cycle", (t) => {
+test("even zero-time transfer inputs cannot reverse consecutive days into a reservation cycle", (t) => {
   const { store } = setup(t);
   const times = { setupAt: "2026-03-10T10:00", startAt: "2026-03-10T10:00", endAt: "2026-03-10T10:00", equipmentInAt: "2026-03-10T10:00" };
-  [event("from", 1, times), event("to", 1, times)].forEach((evt) => store.putEvent(evt.id, { event: evt }));
+  [event("from", 1, times), event("to", 1, Object.fromEntries(Object.entries(times).map(([key, value]) => [key, value.replace("2026-03-10", "2026-03-11")])))].forEach((evt) => store.putEvent(evt.id, { event: evt }));
   store.putTransfer("route-a", { ...transfer("route-a", "from", "to", 1), handlingMinutes: 0, travelMinutes: 0 }, "Persona", stock());
   assert.throws(() => store.putTransfer("route-b", { ...transfer("route-b", "to", "from", 1), handlingMinutes: 0, travelMinutes: 0 }, "Persona", stock()), { statusCode: 409 });
+  assert.equal(store.readTransfers().transfers.length, 1);
 });
 
 test("same-name physically distinct extras retain separate warehouse identities", (t) => {
