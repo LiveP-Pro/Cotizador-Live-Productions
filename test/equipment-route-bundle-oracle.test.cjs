@@ -101,12 +101,19 @@ test("ni Maps ni coordenadas inventan minutos confirmados y un solapamiento impi
   assert.equal(row(plan, "console").rental, 2);
 });
 
-test("sin coordenadas ni distancia de dos sedes distintas la cercanía queda por verificar", () => {
+test("sin coordenadas ni distancia los minutos confirmados validan la ruta sin inventar cercanía", () => {
   const events = fixture().map(event => { const result = copy(event); delete result.coordinates; delete result.mapUrl; return result; });
   const plan = analyze(events, inventory(), { routeEstimates: [{ fromPlace: events[0].place, toPlace: events[1].place, travelMinutes: 30, handlingMinutes: 30 }] });
-  const route = bundle(plan); assert.ok(route); assert.equal(route.status, "review");
-  assert.equal(route.proximity.distanceKm, null); assert.equal(route.recommended, false);
-  assert.ok(route.preloadItems.every(item => item.quantity === 0 && !item.inventoryChecked));
+  const route = bundle(plan); assert.ok(route); assert.equal(route.status, "ready");
+  assert.equal(route.proximity.distanceKm, null); assert.equal(route.recommended, true);
+  assert.equal(route.timing.requiresTimeConfirmation, false);
+  assert.equal(plan.selectedTransfers.length, 0, "recomendar no aplica unidades por sí solo");
+  assert.equal(row(plan, "console").rental, 2);
+  const applied = analyze(events, inventory(), { routeEstimates: [{ fromPlace: events[0].place, toPlace: events[1].place, travelMinutes: 30, handlingMinutes: 30 }], selectedTransferIds: route.recommendedTransferIds });
+  assert.equal(row(applied, "console").rental, 0);
+  const unreviewed = analyze(events, inventory(), { routeEstimates: [] });
+  assert.equal(bundle(unreviewed).status, "review");
+  assert.equal(bundle(unreviewed).recommended, false);
 });
 
 test("una unidad origen no abastece dos destinos simultáneos y las precargas recomendadas comparten una sola existencia", () => {

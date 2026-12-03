@@ -62,11 +62,11 @@ test('los nombres y equipos del cuadro simple se escapan como texto y no ejecuta
 });
 
 test('una coincidencia sin viaje verificado se identifica como pendiente y no se ofrece aplicar trasiegos inexistentes',async()=>{
- const h=harness({events:sixEvents(),estimates:[{fromPlace:'Lugar origen',toPlace:'Lugar destino',travelMinutes:60,handlingMinutes:30}]});h.setStock(inventory());await h.api.show();
+ const h=harness({events:sixEvents(),estimates:[]});h.setStock(inventory());await h.api.show();
  assert.match(h.get('[data-draft-recommendation]').className,/needs-review/);
  assert.match(h.get('[data-draft-recommendation]').textContent,/verificar traslado/i);
  assert.match(h.get('.equipment-draft-additional').textContent,/Adicional si se realiza el trasiego propuesto/);assert.match(h.get('.equipment-draft-additional').textContent,/1 ×/);
- assert.equal(h.get('[data-draft-apply]').textContent,'Guardar sin trasiegos');
+ assert.equal(h.get('[data-draft-apply]').textContent,'Guardar y aplicar trasiego');
  assert.deepEqual(h.calls.at(-1).body.selectedTransferIds,[]);assert.equal(h.updates.length,0);
  assert.equal(h.get('[data-draft-editor]').children.length,0);
 });

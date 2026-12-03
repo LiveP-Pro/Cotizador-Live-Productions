@@ -67,7 +67,7 @@ test("el modal descarga ambos PDF con el borrador exacto, sin abrir vistas ni ap
 test("las recomendaciones sin tiempos confirmados se pueden exportar sin convertirlas en trasiegos elegidos", async () => {
   const events = fixtureEvents(); events.forEach((event, index) => { event.place = `Sede ${index}`; });
   const h = harness({ events, estimates: [] }); await h.planner.openTransfers();
-  assert.equal(h.get("[data-draft-apply]").textContent, "Guardar sin trasiegos");
+  assert.equal(h.get("[data-draft-apply]").textContent, "Guardar y aplicar trasiego");
   assert.match(h.get("[data-draft-routes]").textContent, /verificar traslado/);
   await h.click('[data-draft-download="transfer"]'); await h.click('[data-draft-download="completion"]');
   assert.ok(h.requests.filter(request => request.body.format === "pdf").every(request => request.body.selectedTransferIds.length === 0));

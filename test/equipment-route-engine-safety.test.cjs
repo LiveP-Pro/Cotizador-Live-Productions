@@ -56,7 +56,8 @@ test("una ubicación conocida cercana gana el desempate frente a una distancia d
   const routeEstimates = estimates(events).map(({ distanceKm, ...rest }) => rest); const plan = analyze(events, inventory({ console: 1 }), { routeEstimates });
   assert.equal(plan.candidates.find(route => route.fromEventId === "B").toEventId, "Known");
   const unknown = plan.routeBundles.find(route => route.fromEventId === "B" && route.toEventId === "Unknown");
-  assert.equal(unknown.proximity.distanceKm, null); assert.equal(unknown.proximity.source, "unavailable"); assert.equal(unknown.status, "review");
+  assert.equal(unknown.proximity.distanceKm, null); assert.equal(unknown.proximity.source, "unavailable"); assert.equal(unknown.status, "ready");
+  assert.equal(unknown.timing.requiresTimeConfirmation, false);
 });
 
 test("la normalización conserva distancia manual cero y rechaza distancia negativa o infinita", () => {

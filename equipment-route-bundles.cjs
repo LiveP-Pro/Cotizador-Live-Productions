@@ -127,12 +127,15 @@ function buildRouteBundles({ events, rows, candidates, options, routePolicy, tim
         transferId: candidate?.id || "", status: candidate?.status || "unavailable" }];
     });
     const schedulePending = Boolean(timingIssues.get(from.id) || timingIssues.get(to.id));
-    const status = schedulePending ? "review" : !timing.feasible ? "blocked" : timing.requiresTimeConfirmation || near.source === "unavailable" ? "review" : "ready";
+    // The directed travel and handling times are what validate arrival. A
+    // reviewed route does not require optional kilometres or a Maps pin; an
+    // unknown distance remains unknown and never supplies a travel estimate.
+    const status = schedulePending ? "review" : !timing.feasible ? "blocked" : timing.requiresTimeConfirmation ? "review" : "ready";
     const reasons = [];
     if (schedulePending) reasons.push("Complete y revise los horarios de ambos eventos; no se supuso una ventana de traslado.");
     else if (!timing.feasible) reasons.push("El evento de origen no deja tiempo suficiente para desmontar, viajar y preparar el siguiente montaje. El equipo no puede estar en ambos lugares a la vez.");
     if (timing.requiresTimeConfirmation) reasons.push("Revise los minutos de viaje y preparación de esta ruta dirigida antes de aplicarla.");
-    if (near.source === "unavailable") reasons.push(near.label);
+    if (near.source === "unavailable") reasons.push(timing.requiresTimeConfirmation ? near.label : "Distancia no indicada. La llegada se comprobó con los minutos de viaje y preparación confirmados para esta ruta.");
     if (!routeCandidates.length) reasons.push("El plan actual no asigna unidades propias a esta ruta; puede competir con otro evento, una salida o el inventario disponible.");
     const score = Math.round(profile.sourceCoverage * 1000);
     if (routePolicy.ambiguousOrigins.some(entry => entry.fromEventId === from.id)) reasons.push("Hay destinos incomparables o empatados: elija manualmente el destino principal con las referencias y cantidades a la vista.");

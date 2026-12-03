@@ -2279,8 +2279,24 @@ function equipmentFilterSummaryRows(rows, searchTerm = equipmentState.summarySea
 }
 
 function equipmentSummaryTransferNotice() {
-  if (!equipmentState.summaryTransferEnabled) return { text: "", type: "" };
   const events = activeEquipmentEvents();
+  if (typeof equipmentPlannerInstance?.planningResult === "function") {
+    const plan = equipmentPlannerInstance.planningResult(events);
+    if (!plan) return { text: "", type: "" };
+    const headers = equipmentPlannerInstance.summaryHeaders?.(events, plan) || [];
+    const labels = headers.flatMap(header => {
+      const event = events.find(entry => String(entry.id) === header.eventId);
+      if (!event) return [];
+      const name = String(event.client || event.name || "").trim();
+      const place = String(event.place || "").trim();
+      const origin = name && place && normalizeEquipmentKey(name) !== normalizeEquipmentKey(place) ? `${name} · ${place}` : name || place || equipmentSummaryColumnName(event);
+      return (header.transfers || []).filter(transfer => transfer.direction === "outgoing")
+        .map(transfer => `${origin} · ${formatEquipmentDate(header.eventDay)} → ${transfer.label.replace(/^Trasega a /, "")}`);
+    });
+    return labels.length ? { type: "ok", text: `Trasiegos aplicados al plan: ${labels.join(" | ")}. El resumen y los reportes usan esta selección.` }
+      : { text: "", type: "" };
+  }
+  if (!equipmentState.summaryTransferEnabled) return { text: "", type: "" };
   if (events.length < 2) {
     return {
       type: "warning",
@@ -7849,6 +7865,7 @@ function initEquipmentPlannerBridge() {
     onPlanChange:()=>{
       const table=equipmentQuery("#equipmentInventoryTable");
       if(table){table.innerHTML=tableForEquipmentInventory(equipmentFilterSummaryRows(equipmentRowsSummary()),true);bindEquipmentInventoryInputs();}
+      renderEquipmentSummaryTransferNotice();
       renderEquipmentSummaryDateNotice();
     },
     updateEventDetails:patches=>{
