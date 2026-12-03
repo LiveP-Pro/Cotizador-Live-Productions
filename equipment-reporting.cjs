@@ -728,8 +728,26 @@ function renderEquipmentTransferReportHtml(model) {
   </style></head><body><main class="equipment-pdf-document"><div class="brand">LIVE PRODUCTIONS</div><h1>Trasiego de equipo</h1><p class="event-count">${presentation.eventCount} eventos analizados</p>${cards}${presentation.pendingMessage ? `<p class="pending">${html(presentation.pendingMessage)}</p>` : ""}</main></body></html>`;
 }
 
+function renderEquipmentCompletionReportHtml(model) {
+  // Use the same validated, consecutive-day routes shown in the transfer
+  // dialog. The shared presentation subtracts all unique arrivals before it
+  // exposes the destination's remaining demand, including edited quantities.
+  const presentation = EquipmentTransferPresentation.build(model);
+  const destinations = presentation.cards.filter(card => card.showAdditionalItems !== false);
+  const sections = destinations.map(card => {
+    const origins = [...new Set(presentation.cards.filter(route => route.toEventId === card.toEventId)
+      .map(route => `${route.fromLabel} · ${route.fromDayLabel}`))];
+    const rows = list(card.additionalItems).map(item => [item.quantity, item.description]);
+    return `<section class="completion-card"><header><h2>${html(card.toLabel)}</h2><p class="days">${html(card.toDayLabel)}</p><p>Recibe equipo desde: ${html(origins.join("; "))}</p>${card.additionalExplanation ? `<p class="conditional">${html(card.additionalExplanation)}</p>` : ""}</header><h3>Equipo pendiente para completar este evento</h3>${rows.length ? reportTable(["Cantidad pendiente", "Equipo / insumo"], rows, "completion-items") : '<p class="empty">No hace falta equipo adicional para este evento.</p>'}</section>`;
+  }).join("");
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Equipo pendiente para completar el evento · Live Productions</title><style>
+  @page{size:letter portrait;margin:14mm}*{box-sizing:border-box}body{margin:0;background:#fff;color:#172638;font:13px Arial,sans-serif;line-height:1.45}.equipment-pdf-document{max-width:1000px;padding:24px;margin:auto}.brand{font-size:11px;letter-spacing:2px;color:#52647a;font-weight:700}h1{font-size:25px;margin:8px 0}h2{font-size:19px;margin:0 0 6px}h3{font-size:14px;margin:18px 0 6px}.meta,.empty{color:#52647a}.completion-card{margin:24px 0;padding:18px;border:1px solid #d9e2eb;border-radius:8px}.days{font-weight:700;margin:4px 0}.conditional,.pending{border-left:3px solid #b58b28;padding:9px 12px;background:#fff9ea}table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0}thead{display:table-header-group}th,td{padding:8px;border-bottom:1px solid #d9e2eb;text-align:left;overflow-wrap:anywhere}th{background:#18324f;color:#fff}th:first-child{width:23%}.number{text-align:right}tr{break-inside:avoid}h2,h3{break-after:avoid}header{break-inside:avoid}@media(max-width:600px){.equipment-pdf-document{padding:14px}.completion-card{padding:12px}h2{font-size:17px}}@media print{body{font-size:10px}.equipment-pdf-document{padding:0}.completion-card{padding:12px;margin:18px 0;border-radius:0}h2{font-size:16px}th,td{padding:5px}}
+  </style></head><body><main class="equipment-pdf-document"><div class="brand">LIVE PRODUCTIONS</div><h1>Equipo pendiente para completar el evento</h1><p class="meta">PROVISIONAL · ${presentation.eventCount} eventos analizados · Generado: ${html(displayTimestamp(model.createdAt))}</p><p>Estas cantidades completan el requerimiento del destino después del trasiego mostrado. Bodega debe preparar o gestionar ese equipo; no significan automáticamente que deba rentarse. Consulte los reportes de renta y compra para los faltantes de inventario.</p>${sections}${!destinations.length ? '<p class="empty">No hay destinos con un trasiego recomendado o elegido que permita calcular el equipo pendiente.</p>' : ""}${presentation.pendingMessage ? `<p class="pending">${html(presentation.pendingMessage)}</p>` : ""}</main></body></html>`;
+}
+
 function renderEquipmentReportHtml(model, mode = "summary") {
   if (mode === "transfer") return renderEquipmentTransferReportHtml(model);
+  if (mode === "completion") return renderEquipmentCompletionReportHtml(model);
   const title = mode === "rent" ? "Resumen de renta" : mode === "purchase" ? "Resumen de compra de insumos" : "Resumen de equipo";
   const selected = mode === "rent" ? model.rental : mode === "purchase" ? model.purchase : model.rows;
   let category = "";
@@ -746,8 +764,9 @@ function renderEquipmentReportHtml(model, mode = "summary") {
 }
 
 function renderEquipmentPlanningReportHtml(model, mode = "transfer") {
-  if (!["transfer", "rent", "purchase"].includes(mode)) throw invalid("Seleccione trasiego, renta o compra de consumibles.");
+  if (!["transfer", "completion", "rent", "purchase"].includes(mode)) throw invalid("Seleccione trasiego, equipo pendiente, renta o compra de consumibles.");
   if (mode === "transfer") return renderEquipmentTransferReportHtml(model);
+  if (mode === "completion") return renderEquipmentCompletionReportHtml(model);
   const titles = { transfer: "Trasiego de equipo", rent: "Renta con y sin trasiego", purchase: "Consumo y compra por evento" };
   const amount = value => value === null || value === undefined ? "Pendiente" : value;
   const eventName = event => event.client || event.name || event.place || event.id;
@@ -830,4 +849,4 @@ function renderEquipmentPlanningReportHtml(model, mode = "transfer") {
   </style></head><body><main class="equipment-pdf-document"><div class="brand">LIVE PRODUCTIONS · REQUERIMIENTO DE EQUIPO</div><h1>${html(titles[mode])}</h1><p class="meta">${model.events.length} eventos · Generado: ${html(displayTimestamp(model.createdAt))} · Inventario consultado: ${html(displayTimestamp(model.inventorySavedAt))}</p><p class="banner">PROPUESTA PROVISIONAL · Plan para organizar el equipo. Revise los horarios y los tiempos de traslado antes de ejecutarlo. Abrir o imprimir este reporte no registra salidas de bodega, rentas ni compras.</p>${performedSection}${content}${mode !== "purchase" ? renderRoutingAnalysis(model) : ""}${renderEquipmentChanges(model)}${pendingSection}<section><h2>Eventos incluidos</h2>${eventsTable}</section>${movementDetail}${assumptions}${sourcePending}${allSourceDetails}</main></body></html>`;
 }
 
-module.exports = { createEquipmentReportModel, createEquipmentTransferReportModel, createEquipmentPlanningReportModel, createEquipmentMasterWorkbook, renderEquipmentReportHtml, renderEquipmentTransferReportHtml, renderEquipmentPlanningReportHtml, sourceCellsForEvent, warehouseRows, eventScheduleLabel, DISCLAIMER, TRANSFER_DISCLAIMER };
+module.exports = { createEquipmentReportModel, createEquipmentTransferReportModel, createEquipmentPlanningReportModel, createEquipmentMasterWorkbook, renderEquipmentReportHtml, renderEquipmentTransferReportHtml, renderEquipmentCompletionReportHtml, renderEquipmentPlanningReportHtml, sourceCellsForEvent, warehouseRows, eventScheduleLabel, DISCLAIMER, TRANSFER_DISCLAIMER };

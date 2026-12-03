@@ -54,7 +54,7 @@
     // file must still filter its endpoints while a refresh is in flight.
     let committedRoutes = new Map(), committedReviewedOrigins = [], committedReviewScopes = new Map();
     let overlay = null, confirmation = null, workEvents = null, workIds = [], workEstimates = [], workEdits = [], workSplitOrigins = [], workPlan = null, workBusy = false, modalVersion = 0, lastFocus = null, openedSourceKey = '', initialDraftKey = '', editorOpen = false;
-    let workReviewedOrigins = new Set();
+    let workReviewedOrigins = new Set(), workDownload = null;
     const currentEvents = () => copy(bridge.events());
     const estimates = edits => mergeEstimates(bridge.transferOptions?.()?.routeEstimates || [],edits);
     const dataKey = (events,ids,routes,edits,splitOrigins=[]) => JSON.stringify([events,bridge.inventory(),bridge.range?.(),ids,routes,edits,splitOrigins]);
@@ -133,7 +133,7 @@
     }
     function setBusy(value) {
       workBusy=value;if(!overlay)return;
-      overlay.querySelectorAll('[data-draft-event],[data-draft-substitution-line],[data-draft-substitution-inventory],[data-draft-substitution-quantity],[data-draft-substitution-reason],[data-draft-substitution-compatible],[data-draft-substitute],[data-draft-choose-bundle],[data-draft-route],[data-draft-quantity],[data-draft-note],[data-draft-save-edit],[data-draft-travel],[data-draft-handling],[data-draft-distance],[data-draft-confirm-time],[data-draft-select-all],[data-draft-select-none],[data-draft-recalculate],[data-draft-apply]').forEach(control=>{control.disabled=value;});
+      overlay.querySelectorAll('[data-draft-event],[data-draft-substitution-line],[data-draft-substitution-inventory],[data-draft-substitution-quantity],[data-draft-substitution-reason],[data-draft-substitution-compatible],[data-draft-substitute],[data-draft-choose-bundle],[data-draft-route],[data-draft-quantity],[data-draft-note],[data-draft-save-edit],[data-draft-travel],[data-draft-handling],[data-draft-distance],[data-draft-confirm-time],[data-draft-select-all],[data-draft-select-none],[data-draft-recalculate],[data-draft-apply],[data-draft-download]').forEach(control=>{control.disabled=value;});
       if(!value)overlay.querySelectorAll('[data-draft-field="setupApplies"]').forEach(input=>{const target=overlay.querySelector(`[data-draft-event="${input.dataset.draftEvent}"][data-draft-field="setupAt"]`);if(target)target.disabled=!input.checked;});
     }
     function navigationLink(route) {
@@ -279,10 +279,11 @@
     function presentation() { return root.EquipmentTransferPresentation || root.window?.EquipmentTransferPresentation; }
     function renderPlan() {
       if(!overlay)return;
+      overlay.querySelectorAll('[data-draft-download]').forEach(button=>{button.disabled=workBusy||!workPlan||typeof options.onDownload!=='function'||list(workPlan.invalidSelections).length>0;});
       const host=overlay.querySelector('[data-draft-routes]'),total=overlay.querySelector('[data-draft-totals]');
       const helper=presentation();
       if(!workPlan){host.innerHTML='<p>Calculando recomendaciones de trasiego…</p>';total.textContent=`Tienes ${workEvents.length} eventos`;overlay.querySelector('[data-draft-apply]').disabled=true;if(editorOpen)renderEditorPlan();return;}
-      if(!helper?.build){host.innerHTML='<p>No se pudo mostrar el trasiego. Actualice la página para cargar la versión actual.</p>';overlay.querySelector('[data-draft-apply]').disabled=true;return;}
+      if(!helper?.build){host.innerHTML='<p>No se pudo mostrar el trasiego. Actualice la página para cargar la versión actual.</p>';overlay.querySelector('[data-draft-apply]').disabled=true;overlay.querySelectorAll('[data-draft-download]').forEach(button=>{button.disabled=true;});return;}
       const view=helper.build({...workPlan,reviewedOriginEventIds:[...workReviewedOrigins]},workEvents);
       total.textContent=`Tienes ${view.eventCount} ${view.eventCount===1?'evento':'eventos'}`;
       const equipment=items=>list(items).length?`<ul>${list(items).map(item=>`<li><strong>${esc(item.quantity)} ×</strong> <span>${esc(item.description)}</span>${item.note?`<small class="equipment-draft-item-note">${esc(item.note)}</small>`:''}</li>`).join('')}</ul>`:'<p>Ninguno.</p>';
@@ -346,8 +347,8 @@
       return {ids:[...new Set(nextIds)],edits:nextEdits,changed,overLimit,missingSelection};
     }
     async function recalculate(selectAll=false) {
-      if(!overlay||workBusy||confirmation)return;
-      try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return;}
+      if(!overlay||workBusy||confirmation)return false;
+      try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return false;}
       setBusy(true);const version=modalVersion,eventsToCalculate=copy(workEvents),idsToCalculate=[...workIds],estimatesToCalculate=estimates(workEstimates),editsToCalculate=copy(workEdits),splitOriginsToCalculate=[...workSplitOrigins],previousCandidates=copy(workPlan?.candidates||[]);
       status('Analizando eventos y equipo…');
       try {
@@ -360,8 +361,31 @@
         }
         if(!overlay||version!==modalVersion)return;
         workPlan=plan;if(!reconciled.overLimit)workIds=plan.selectedTransfers.map(route=>route.id);status(reconciled.overLimit?'La cantidad editada supera el nuevo máximo disponible. Redúzcala en el cuadro antes de continuar.':list(plan.invalidSelections).length?'Algunos trasiegos ya no son válidos. Revise la lista y vuelva a calcular.':'Recomendaciones actualizadas.');
-      } catch(error){if(overlay&&version===modalVersion){workPlan=null;status(error.message,true);}}
+        return !reconciled.overLimit&&!list(plan.invalidSelections).length;
+      } catch(error){if(overlay&&version===modalVersion){workPlan=null;status(error.message,true);}return false;}
       finally{if(overlay&&version===modalVersion){setBusy(false);renderPlan();}}
+    }
+    async function downloadReport(mode,button) {
+      if(!overlay||workBusy||confirmation||typeof options.onDownload!=='function')return;
+      const version=modalVersion;
+      const current=()=>!!overlay&&version===modalVersion&&allowed()&&sourceKey()===openedSourceKey;
+      if(!current()){status('Los eventos, el inventario o sus permisos cambiaron. Cierre y vuelva a abrir el trasiego antes de descargar.',true);return;}
+      // Collect every draft edit and recompute first. Exporting is separate
+      // from applying: conditional recommendations never acquire stock credit.
+      if(!await recalculate(false))return;
+      if(!current()){if(overlay&&version===modalVersion)status('El plan cambió durante el cálculo. Cierre y vuelva a abrir el trasiego antes de descargar.',true);return;}
+      const request={...copy(bridge.range?.()||{}),events:copy(workEvents),selectedTransferIds:[...workIds],transferEdits:copy(workEdits),
+        routeEstimates:estimates(workEstimates),splitAuthorizedOrigins:[...workSplitOrigins],reviewedOriginEventIds:[...workReviewedOrigins],
+        reportSnapshotId:workPlan.snapshotId,mode,format:'pdf'};
+      const controller=typeof root.AbortController==='function'?new root.AbortController():null;
+      workDownload=controller;setBusy(true);status(mode==='completion'?'Preparando el PDF de equipo pendiente…':'Preparando el PDF de trasiego…');
+      try {
+        const result=await options.onDownload(mode,button,request,{signal:controller?.signal,isCurrent:current});
+        if(!current()){if(overlay&&version===modalVersion)status('El plan cambió durante la descarga. Cierre y vuelva a abrir el trasiego antes de generar el PDF.',true);return;}
+        status(result?.ok?'PDF descargado. No se aplicaron cambios ni se confirmaron reservas.':result?.message||'No se pudo descargar el PDF. Sus cambios del borrador se conservan.',!result?.ok);
+        return result;
+      }catch(error){if(current())status(error?.message||'No se pudo descargar el PDF. Puede reintentarlo.',true);}
+      finally{if(overlay&&version===modalVersion){workDownload=null;setBusy(false);renderPlan();}}
     }
     function dismissConfirmation() {
       confirmation?.remove();confirmation=null;
@@ -381,6 +405,7 @@
       confirmation.querySelector('[data-draft-confirm-cancel]').focus?.();
     }
     function close() {
+      workDownload?.abort();workDownload=null;
       modalVersion++;confirmation?.remove();confirmation=null;overlay?.remove();overlay=null;workEvents=null;workIds=[];workEdits=[];workEstimates=[];workSplitOrigins=[];workReviewedOrigins=new Set();workPlan=null;workBusy=false;editorOpen=false;lastFocus?.focus?.();
     }
     function reset() {
@@ -444,10 +469,11 @@
       workEvents=currentEvents();if(!workEvents.length){options.onStatus?.('Cargue al menos un evento con equipo.');return;}
       workIds=[...committedIds];workEstimates=copy(committedEstimates);workEdits=copy(committedEdits);workSplitOrigins=[...committedSplitOrigins];openedSourceKey=sourceKey();lastFocus=doc.activeElement;
       workReviewedOrigins=new Set(reviewedOriginsFor(workEvents));initialDraftKey=draftKey();
-      overlay=doc.createElement('div');overlay.className='equipment-draft-overlay';overlay.innerHTML=`<section role="dialog" aria-modal="true" aria-labelledby="equipmentDraftTransferTitle" class="equipment-draft-dialog"><header><div><h2 id="equipmentDraftTransferTitle">Generar trasiego</h2></div><button type="button" data-draft-close aria-label="Cerrar sin aplicar">×</button></header><div class="equipment-draft-body"><p class="equipment-draft-event-count" data-draft-totals></p><div data-draft-routes></div><button type="button" data-draft-toggle-editor aria-expanded="false" aria-controls="equipmentDraftTransferEditor">Editar trasiego</button><div id="equipmentDraftTransferEditor" data-draft-editor hidden></div></div><footer><p role="status" aria-live="polite" data-draft-status></p><div><button type="button" data-draft-close>Cancelar</button><button type="button" data-draft-apply disabled>Aplicar trasiegos</button></div></footer></section>`;
+      overlay=doc.createElement('div');overlay.className='equipment-draft-overlay';overlay.innerHTML=`<section role="dialog" aria-modal="true" aria-labelledby="equipmentDraftTransferTitle" class="equipment-draft-dialog"><header><div><h2 id="equipmentDraftTransferTitle">Generar trasiego</h2></div><button type="button" data-draft-close aria-label="Cerrar sin aplicar">×</button></header><div class="equipment-draft-body"><p class="equipment-draft-event-count" data-draft-totals></p><div data-draft-routes></div><button type="button" data-draft-toggle-editor aria-expanded="false" aria-controls="equipmentDraftTransferEditor">Editar trasiego</button><div id="equipmentDraftTransferEditor" data-draft-editor hidden></div></div><footer><p role="status" aria-live="polite" data-draft-status></p><div><button type="button" data-draft-close>Cancelar</button><button type="button" data-draft-download="transfer" disabled>Descargar PDF de trasiego</button><button type="button" data-draft-download="completion" disabled>PDF de equipo pendiente</button><button type="button" data-draft-apply disabled>Aplicar trasiegos</button></div></footer></section>`;
       doc.body.append(overlay);
       overlay.querySelectorAll('[data-draft-close]').forEach(button=>button.addEventListener('click',close));
       overlay.querySelector('[data-draft-apply]').addEventListener('click',apply);
+      overlay.querySelectorAll('[data-draft-download]').forEach(button=>button.addEventListener('click',()=>downloadReport(button.dataset.draftDownload,button)));
       overlay.querySelector('[data-draft-toggle-editor]').addEventListener('click',toggleEditor);
       overlay.addEventListener('keydown',event=>{
         if(event.key==='Escape'){event.preventDefault();if(confirmation)dismissConfirmation();else close();return;}

@@ -60,7 +60,7 @@ const equipmentCatalogOverridesBackupPath = path.join(dataDir, "catalogo-requeri
 const equipmentServiceSourcesDir = path.join(dataDir, "fuentes-requerimiento-equipo");
 const maxBodyBytes = 100 * 1024 * 1024;
 const quoteSequenceStart = 10760n;
-const warehouseAssetVersion = "20261203-next-day-reports-03";
+const warehouseAssetVersion = "20261203-transfer-pdfs-04";
 const maxWarehouseImportBytes = 15 * 1024 * 1024;
 let activeWarehouseImports = 0;
 const equipmentServiceImportPreviews = new Map();
@@ -791,17 +791,21 @@ async function previewEquipmentEventFile(request, response) {
 
 async function downloadProvisionalEquipmentReport(payload, response) {
   const mode = String(payload?.mode || "master");
-  if (!["master", "summary", "rent", "purchase", "transfer", "plan"].includes(mode)) {
-    errorResponse(response, 400, "Seleccione resumen, trasiego, renta, compra o Excel máster."); return;
+  if (!["master", "summary", "rent", "purchase", "transfer", "completion", "plan"].includes(mode)) {
+    errorResponse(response, 400, "Seleccione resumen, trasiego, equipo pendiente, renta, compra o Excel máster."); return;
   }
   const format = payload?.format === undefined ? (mode === "master" ? "xlsx" : "pdf") : payload.format;
   if (mode === "plan" && format !== "json" || format === "json" && mode !== "plan") {
     errorResponse(response, 400, "La revisión del plan usa el formato JSON."); return;
   }
   if (!["html", "pdf", "xlsx", "json"].includes(format)
-      || format === "html" && !["transfer", "rent", "purchase"].includes(mode)
+      || format === "html" && !["transfer", "completion", "rent", "purchase"].includes(mode)
       || format === "xlsx" && mode !== "master" || format === "pdf" && mode === "master") {
     errorResponse(response, 400, "Seleccione un formato válido para este reporte: vista imprimible, PDF o Excel máster."); return;
+  }
+  if (payload?.reportSnapshotId !== undefined && (!["transfer", "completion"].includes(mode) || !["html", "pdf"].includes(format)
+      || typeof payload.reportSnapshotId !== "string" || !payload.reportSnapshotId.trim() || payload.reportSnapshotId.length > 240)) {
+    errorResponse(response, 400, "La versión del plan del reporte no es válida."); return;
   }
   // The browser submits current drafts only. Quantities, classifications and
   // stock movements ALWAYS come from the active server warehouse snapshot.
@@ -812,7 +816,10 @@ async function downloadProvisionalEquipmentReport(payload, response) {
   const current = equipmentEventStore.readEvents();
   const reportOptions = { transfers: current.transfers || [], storedEvents: current.events || [] };
   const model = format === "html" ? createEquipmentPlanningReportModel(payload, inventory, reportOptions)
-    : mode === "transfer" ? createEquipmentTransferReportModel(payload, inventory, reportOptions) : createEquipmentReportModel(payload, inventory, reportOptions);
+    : ["transfer", "completion"].includes(mode) ? createEquipmentTransferReportModel(payload, inventory, reportOptions) : createEquipmentReportModel(payload, inventory, reportOptions);
+  if (payload?.reportSnapshotId !== undefined && payload.reportSnapshotId !== model.draftLogistics.snapshotId) {
+    errorResponse(response, 409, "El inventario o el plan cambió. Vuelva a calcular el trasiego antes de descargar."); return;
+  }
   if (mode === "plan") {
     jsonResponse(response, 200, { ...createEquipmentPlanResponse(model.draftLogistics), reportMeta: {
       counts: model.counts, pending: model.pending, inventorySavedAt: model.inventorySavedAt
@@ -821,7 +828,7 @@ async function downloadProvisionalEquipmentReport(payload, response) {
   }
   const localDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Guatemala", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(model.createdAt));
   const period = [model.from, model.to].filter(Boolean).join("_a_") || localDate;
-  const labels = { master: "Resumen-master", summary: "Resumen-equipo", rent: "Resumen-renta", purchase: "Resumen-compra", transfer: "Resumen-trasiego" };
+  const labels = { master: "Resumen-master", summary: "Resumen-equipo", rent: "Resumen-renta", purchase: "Resumen-compra", transfer: "Resumen-trasiego", completion: "Equipo-pendiente-trasiego" };
   if (format === "html") {
     // Rendering a view never joins the Chromium/save queue. It is a snapshot
     // for the user's browser to display and print, with no persistent writes.

@@ -12,8 +12,8 @@
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const dateLabel = value => /^\d{4}-\d{2}-\d{2}$/.test(value || '') ? value.split('-').reverse().join('/') : 'Fecha pendiente';
   const timeFields = ['setupAt', 'startAt', 'endAt', 'equipmentInAt'];
-  const printableModes = ['transfer', 'rent', 'purchase'];
-  const reportTitles = { transfer: 'Trasiegos seleccionados', rent: 'Reporte de renta', purchase: 'Reporte de compra' };
+  const printableModes = ['transfer', 'completion', 'rent', 'purchase'];
+  const reportTitles = { transfer: 'Trasiegos seleccionados', completion: 'Equipo pendiente para completar los eventos', rent: 'Reporte de renta', purchase: 'Reporte de compra' };
   async function responseError(response) {
     const code = Number(response.status) || 0;
     let detail = '';
@@ -117,7 +117,8 @@
     function transfers() {
       if (!draftTransfers) {
         const component = getDraftTransfers();
-        if (typeof component?.create === 'function') draftTransfers = component.create({bridge,document,onChange:()=>render(),onStatus:status});
+        if (typeof component?.create === 'function') draftTransfers = component.create({bridge,document,onChange:()=>render(),onStatus:status,
+          onDownload:(mode,button,request,lifecycle)=>requestReport(mode,button,copy(request),lifecycle)});
       }
       return draftTransfers;
     }
@@ -152,18 +153,22 @@
       status('');
       render();
     }
-    async function requestReport(mode, button, request) {
+    async function requestReport(mode, button, request, lifecycle = {}) {
       if (busy) return { ok: false, message: 'Espere a que termine la descarga actual.' };
       if (!reportAllowed()) {
         const message = 'Su usuario no tiene permiso para generar reportes de equipo.'; status(message);
         if (reportViewer?.isOpen?.()) reportViewer.fail(message);
         return { ok: false, message };
       }
-      const printable = printableModes.includes(mode);
+      const printable = printableModes.includes(mode) && request?.format !== 'pdf';
       const version = reportGeneration;
       const cancelled = () => ({ ok: false, cancelled: true, message: 'El plan se reinició. Cargue un archivo para generar otro reporte.' });
+      const current = () => version === reportGeneration && !lifecycle.signal?.aborted && (!lifecycle.isCurrent || lifecycle.isCurrent());
+      if (!current()) return cancelled();
       let view = null, ticket;
       const controller = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
+      const abort = () => controller?.abort();
+      lifecycle.signal?.addEventListener?.('abort',abort,{once:true});
       reportRequest = controller; reportButton = button || null;
       busy = true; if(button)button.disabled=true;
       status(printable ? 'Preparando el reporte con los eventos cargados…' : 'Generando el reporte con el inventario actual de Contabilidad…');
@@ -173,7 +178,7 @@
           ticket = view.open({ title: reportTitles[mode], onRetry: () => version === reportGeneration ? requestReport(mode, button, copy(request)) : cancelled() });
         }
         const response = await fetch('/api/cuadros-equipo/reportes/provisional',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(request),...(controller?{signal:controller.signal}:{})});
-        if (version !== reportGeneration) return cancelled();
+        if (!current()) return cancelled();
         if (!response.ok) throw new Error(await responseError(response));
         if (!reportAllowed()) throw new Error('Su usuario ya no tiene permiso para generar este reporte.');
         const contentType = response.headers.get('Content-Type') || '';
@@ -182,7 +187,7 @@
             throw new Error('El servidor no devolvió una vista válida del reporte. Actualice la página y reintente; sus eventos se conservan.');
           }
           const markup = await response.text();
-          if (version !== reportGeneration) return cancelled();
+          if (!current()) return cancelled();
           if (!markup.trim()) throw new Error('El servidor devolvió un reporte vacío. Puede reintentarlo sin cargar el archivo otra vez.');
           const shown = view.setContent(markup, ticket);
           status(shown ? 'Reporte listo para revisar e imprimir. Sus eventos se conservan.' : 'El reporte se cerró. Puede volver a abrirlo con los mismos eventos.');
@@ -190,22 +195,26 @@
         }
         if (/text\/html|application\/json/i.test(contentType)) throw new Error('El servidor no devolvió el archivo esperado. Sus eventos se conservan; puede reintentar.');
         const blob=await response.blob(); if(!blob.size)throw new Error('El servidor devolvió un archivo vacío. Intente nuevamente.');
-        if (version !== reportGeneration) return cancelled();
+        if (!current()) return cancelled();
         if (mode !== 'master' && !(await blob.slice(0, 5).text()).startsWith('%PDF-')) throw new Error('El servidor no devolvió un PDF válido. Sus eventos se conservan; puede reintentar.');
-        if (version !== reportGeneration) return cancelled();
+        if (!current()) return cancelled();
         const disposition=response.headers.get('Content-Disposition') || '';
         const encoded=/filename\*=UTF-8''([^;]+)/i.exec(disposition);
         const plain=/filename="?([^";]+)"?/i.exec(disposition);
-        const name=encoded ? decodeURIComponent(encoded[1]) : plain ? plain[1] : `Resumen-provisional.${mode==='master'?'xlsx':'pdf'}`;
+        const fallback=mode==='transfer'?'Trasiego-provisional.pdf':mode==='completion'?'Equipo-pendiente-provisional.pdf':`Resumen-provisional.${mode==='master'?'xlsx':'pdf'}`;
+        let proposed=plain?.[1]||fallback;
+        if(encoded){try{proposed=decodeURIComponent(encoded[1]);}catch{proposed=fallback;}}
+        const safe=String(proposed).replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/g,'-').trim().slice(0,200);
+        const name=safe&&new RegExp(mode==='master'?'\\.xlsx$':'\\.pdf$','i').test(safe)?safe:fallback;
         const url=URL.createObjectURL(blob), link=document.createElement('a'); link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
         status('Descarga lista. Reporte provisional; no se confirmaron reservas ni movimientos de inventario.');
         return { ok: true, fileName: name };
       } catch(error) {
-        if (version !== reportGeneration) return cancelled();
+        if (!current()) return cancelled();
         const message = error?.message || 'No se pudo abrir el reporte. Sus eventos se conservan; puede reintentar.';
         status(message); view?.fail(message, ticket); return { ok: false, message };
       }
-      finally { if (version === reportGeneration) { busy=false;reportRequest=null;reportButton=null;if(button)button.disabled=false; } }
+      finally { lifecycle.signal?.removeEventListener?.('abort',abort);if (version === reportGeneration) { busy=false;reportRequest=null;reportButton=null;if(button)button.disabled=false; } }
     }
     async function download(mode, button, selectedEvents = null) {
       if (busy) return { ok: false, message: 'Espere a que termine la descarga actual.' };
