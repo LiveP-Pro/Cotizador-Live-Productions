@@ -4861,7 +4861,8 @@ function equipmentKnownPlanningNumber(value) {
 }
 
 function equipmentSharedPlanningPending(plan) {
-  return !!plan && (plan.pendingLogistics || plan.pendingIdentification || plan.pendingClassification
+  return !!plan && (plan.pending || plan.hardBlocked || plan.procurementBlocked || plan.pendingPlan
+    || plan.pendingLogistics || plan.pendingIdentification || plan.pendingClassification
     || !equipmentKnownPlanningNumber(plan.required) || !equipmentKnownPlanningNumber(equipmentPlanningShortage(plan)));
 }
 
@@ -4869,12 +4870,32 @@ function equipmentPlanningShortage(plan) {
   return plan && Object.hasOwn(plan, "shortage") ? plan.shortage : plan?.missing;
 }
 
+function equipmentSharedPlanningPendingReasons(plan) {
+  const message = value => typeof value === "string" ? value.trim()
+    : typeof value?.message === "string" ? value.message.trim() : "";
+  const supplied = (Array.isArray(plan.reasons) ? plan.reasons : []).map(message).filter(Boolean);
+  if (supplied.length) return [...new Set(supplied)];
+  const reason = message(plan.reason);
+  if (reason) return [reason];
+  const reasons = [];
+  if (plan.pendingClassification) {
+    const warnings = (Array.isArray(plan.classificationWarnings) ? plan.classificationWarnings : []).map(message).filter(Boolean);
+    reasons.push(...(warnings.length ? warnings : ["Revise en Contabilidad si este artículo es equipo reutilizable o consumible."]));
+  }
+  if (plan.pendingIdentification) reasons.push("Vincule esta referencia con el inventario vigente de Contabilidad o elija renta o compra para ella.");
+  if (plan.procurementChoice === "save") reasons.push("El ingreso a Contabilidad de Equipo sigue pendiente; registre la compra para incorporarla al inventario.");
+  if (plan.planning?.physicalConflict) reasons.push("Hay un conflicto entre las salidas o trasiegos registrados y las existencias. Revise los movimientos de este equipo en Contabilidad.");
+  if (plan.pendingLogistics) reasons.push("Hay fechas u horarios incompletos o inconsistentes en los eventos que usan este equipo. Revise los datos de esos eventos.");
+  return [...new Set(reasons.length ? reasons : ["Todavía no hay un cálculo de disponibilidad validado para esta referencia. Actualice el plan antes de emitir renta o compra."])];
+}
+
 function equipmentInventoryAutomaticObservationFor(row) {
   if (row?.sharedPlanning) {
     const plan = row.sharedPlanning;
-    if (equipmentSharedPlanningPending(plan)) return "Disponibilidad pendiente: complete o revise los horarios y la identificación antes de calcular renta o compra.";
+    if (equipmentSharedPlanningPending(plan)) return `Disponibilidad pendiente: ${equipmentSharedPlanningPendingReasons(plan).join(" ")}`;
     const missing = Math.max(0, Number(equipmentPlanningShortage(plan)) || 0);
-    return missing ? `Agenda compartida: faltan ${missing}. ${plan.action === "COMPRA" ? "Comprar" : "Rentar"} para cubrir los horarios reservados.`
+    const purchase = equipmentRowIsConsumable(row) || plan.itemType === "consumible" || equipmentProcurementActionFor(row) === "COMPRA";
+    return missing ? `${purchase ? "COMPRA" : "RENTA"}: faltan ${missing} para cubrir los requerimientos de los eventos.`
       : plan.action === "TRASIEGO" ? "Cobertura mediante un trasiego confirmado en la agenda." : "Disponibilidad comprobada con Contabilidad y las reservas de la agenda.";
   }
   return equipmentWarehouseInventoryRecordFor(row)?.automaticObservation || "";
@@ -7311,7 +7332,15 @@ function equipmentApplySharedPlanning(rows) {
       : !plan.warehouseInventoryId && equipmentInventoryCanonicalKey(plan.description) === equipmentInventoryCanonicalKey(row.description)
         && (!row.procurementChoice || plan.procurementChoice === row.procurementChoice || plan.action === (row.procurementChoice === "purchase" ? "COMPRA" : "RENTA"))
         && (!plan.category || normalizeEquipmentKey(plan.category) === normalizeEquipmentKey(row.inventoryCategory || row.categoryTitle)));
-    const plan = matches.length === 1 ? matches[0] : { required:null,missing:null,shortage:null,capacity:null,action:"PENDIENTE",pendingLogistics:true };
+    const unmatchedReason = !current && !legacyCurrent
+      ? "Todavía no hay un cálculo vigente para esta referencia. Espere el resultado o actualice el plan antes de emitir renta o compra."
+      : matches.length > 1
+        ? "Esta fila coincide con varias referencias del cálculo actual. Revise su identificación antes de emitir renta o compra."
+        : "Esta fila no coincide con una referencia del cálculo actual. Revise su vínculo con Contabilidad o actualice el plan.";
+    const plan = matches.length === 1 ? matches[0] : { required:null,missing:null,shortage:null,capacity:null,action:"PENDIENTE",
+      pending:true,pendingPlan:true,pendingLogistics:false,
+      pendingReasonCode:!current && !legacyCurrent ? "plan_unavailable" : matches.length > 1 ? "plan_row_ambiguous" : "plan_row_unmatched",
+      reasons:[unmatchedReason],reason:unmatchedReason };
     const pending = equipmentSharedPlanningPending(plan);
     return { ...row, quantity: equipmentKnownPlanningNumber(plan.required) ? Number(plan.required) : row.quantity, sharedPlanning: plan,
       pendingLogistics:plan.pendingLogistics, pendingIdentification:plan.pendingIdentification, pendingClassification:plan.pendingClassification,
