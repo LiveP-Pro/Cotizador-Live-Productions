@@ -161,6 +161,16 @@ function directive(cells, kind) {
   return "";
 }
 
+// These are table captions/categories, not inventory names. Require the whole
+// phrase: a unit such as «Equipo de limpieza modelo X» still needs a quantity.
+// This rule applies only to service interpretation, never the shared event rows.
+function plainServiceHeading(value) {
+  const text = key(value);
+  if (/^equipos? (?:a llevar|requeridos?|necesarios?)(?:\s*[-–—:]\s*[^\r\n]+)?$/.test(text)) return "caption";
+  if (/^(?:equipos?|material(?:es)?|elementos?) de (?:limpieza|proteccion(?: personal)?|seguridad(?: industrial)?|proteccion y seguridad(?: industrial)?)$/.test(text)) return "category";
+  return "";
+}
+
 function splitTitledExplicitTables(rows) {
   for (const headerRow of rows) {
     if (headerRow.cells.some((cell) => quantity(cell.value) !== null)) continue;
@@ -515,6 +525,23 @@ function buildServices(sourceRows, warnings, blockers, { preserveExcelDescriptio
       if (!service) ensureService(inferredName || location);
       flushPending();
       append(sourceRow, "heading", cells.map((cell) => String(cell.value ?? "")).join(" | "), null, { headingKind: "category" });
+      continue;
+    }
+    // A plain mixed-case heading can occupy either of the two table columns,
+    // including the quantity column. Blank cells carrying comments still belong
+    // to this row and are retained in its source ledger.
+    const visibleCells = cells.filter((cell) => clean(cell.value) !== "");
+    const plainTitle = visibleCells.length === 1 && typeof visibleCells[0].value === "string"
+      && !visibleCells[0].rawValue?.formula && !visibleCells[0].rawValue?.sharedFormula
+      && (!table || [table.columns.quantity, table.columns.description].includes(visibleCells[0].column))
+      ? plainServiceHeading(visibleCells[0].value) : "";
+    if (plainTitle) {
+      if (!service) ensureService(inferredName || location);
+      flushPending();
+      if (plainTitle === "category") { category = clean(visibleCells[0].value); ensureSection(category); }
+      append(sourceRow, "heading", visibleCells[0].value, null,
+        { headingKind: plainTitle === "category" ? "category" : "source",
+          displayGroups: [sourceRow.cells.map((cell) => cell.ref)] });
       continue;
     }
     const count = quantity(rawCount);
