@@ -7,6 +7,7 @@ const { Writable } = require("node:stream");
 const { finished } = require("node:stream/promises");
 const ledger = require("../../warehouse-ledger.cjs");
 const serviceReader = require("../../equipment-service-import.cjs");
+const equipmentServiceImportPlan = require("../../equipment-service-import-plan.cjs");
 const serviceExport = require("../../equipment-service-export.cjs");
 const EquipmentIdentity = require("../../equipment-identity.js");
 const equipmentEvents = require("../../equipment-event-store.cjs");
@@ -26,6 +27,7 @@ const names = [
   "readEquipmentCatalogOverrides", "readEquipmentCatalogOverridesForVersion", "writeEquipmentCatalogOverrides",
   "saveEquipmentCatalogOverride", "equipmentImportSlug", "currentEquipmentBaseCatalog", "currentEquipmentImportCatalog",
   "equipmentImportBookKey", "equipmentImportBookServices", "equipmentImportOwner", "pruneEquipmentImportPreviews",
+  "equipmentServiceImportCurrentCatalog", "equipmentServiceImportPublicPlan", "equipmentServiceImportReviewedPlan", "previewEquipmentServiceImportPlan",
   "currentEquipmentExportCatalog", "downloadEquipmentServiceWorkbook",
   "previewEquipmentServiceFile", "saveImportedEquipmentServices", "downloadEquipmentServiceSource",
   "validateEquipmentOcrReview", "validateEquipmentEventConfirmation", "jsonResponse", "errorResponse", "requireAuth", "enqueueSave", "handleRequest"
@@ -69,7 +71,7 @@ function createHarness(t) {
   const context = vm.createContext({
     fs, fsp: fs.promises, path, crypto, Buffer, URL, Date: Clock,
     process: { pid: process.pid }, console: { warn() {}, log() {} },
-    rootDir: dir, dataDir: dir, ...paths, ...ledger, ...serviceReader, ...serviceExport, ...equipmentEvents, ...warehouseAccess, EquipmentIdentity, LiveAccess, isDeveloperIdentity,
+    rootDir: dir, dataDir: dir, ...paths, ...ledger, ...serviceReader, ...serviceExport, ...equipmentEvents, ...warehouseAccess, EquipmentIdentity, LiveAccess, isDeveloperIdentity, equipmentServiceImportPlan,
     equipmentServiceImportPreviews: new Map(), activeWarehouseImports: 0,
     maxWarehouseImportBytes: 15 * 1024 * 1024, maxServicePreviewBytes: 64 * 1024 * 1024,
     saveQueue: Promise.resolve(),

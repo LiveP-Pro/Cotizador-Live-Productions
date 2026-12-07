@@ -31,30 +31,32 @@ function sourcePreview() {
 }
 
 const groups = [{ id: "audio", label: "AUDIO" }, { id: "iluminacion", label: "Iluminación" }];
+const action = { mode: "add_new" };
 
 test("ningún servicio se guarda sin elegir explícitamente su categoría", () => {
   const preview = sourcePreview();
   const selections = ui.draftFor(preview);
   assert.equal(selections[0].category, "");
-  assert.match(ui.selectionError(preview, selections, groups), /elija una categoría/i);
-  assert.throws(() => ui.createPayload(preview, selections, groups, "current-base"));
+  assert.match(ui.selectionError(preview, selections, groups, action), /elija una categoría/i);
+  assert.throws(() => ui.createPayload(preview, selections, groups, "current-base", action));
 });
 
 test("una fuente con celdas faltantes impide guardar aun con categorías válidas", () => {
   const preview = sourcePreview();
   preview.verification = { complete: false, sourceCellCount: 4, representedCellCount: 3, missingRefs: ["Cuadro!B5"] };
   const selections = [{ name: preview.services[0].name, category: "audio", newCategory: "" }];
-  assert.match(ui.selectionError(preview, selections, groups), /todo el contenido/i);
-  assert.throws(() => ui.createPayload(preview, selections, groups, "current-base"), /todo el contenido/i);
+  assert.match(ui.selectionError(preview, selections, groups, action), /todo el contenido/i);
+  assert.throws(() => ui.createPayload(preview, selections, groups, "current-base", action), /todo el contenido/i);
 });
 
 test("guardar envía solamente las decisiones vinculadas al archivo verificado", () => {
   const preview = sourcePreview();
   const original = JSON.stringify(preview);
-  const payload = ui.createPayload(preview, [{ name: "  Servicio revisado  ", category: "audio", newCategory: "" }], groups, "current-base");
+  const payload = ui.createPayload(preview, [{ name: "  Servicio revisado  ", category: "audio", newCategory: "" }], groups, "current-base", action);
   assert.deepEqual(payload, {
     baseCatalogVersion: "current-base",
     importToken: "current-upload-token",
+    mode: "add_new",
     services: [{ index: 0, name: "Servicio revisado", groupId: "audio" }]
   });
   assert.equal(JSON.stringify(preview), original);
@@ -64,11 +66,11 @@ test("guardar envía solamente las decisiones vinculadas al archivo verificado",
 test("crear una categoría exige nombre y detecta categorías existentes con acentos", () => {
   const preview = sourcePreview();
   const selection = { name: "Servicio", category: ui.NEW_CATEGORY, newCategory: "" };
-  assert.match(ui.selectionError(preview, [selection], groups), /nombre de la nueva categoría/i);
+  assert.match(ui.selectionError(preview, [selection], groups, action), /nombre de la nueva categoría/i);
   selection.newCategory = "ILUMINACION";
-  assert.match(ui.selectionError(preview, [selection], groups), /ya existe/i);
+  assert.match(ui.selectionError(preview, [selection], groups, action), /ya existe/i);
   selection.newCategory = "  Servicio especial  ";
-  assert.deepEqual(ui.createPayload(preview, [selection], groups, "current-base").services, [{ index: 0, name: "Servicio", groupLabel: "Servicio especial" }]);
+  assert.deepEqual(ui.createPayload(preview, [selection], groups, "current-base", action).services, [{ index: 0, name: "Servicio", groupLabel: "Servicio especial" }]);
 });
 
 test("la revisión conserva cero, encabezados, notas y todas las celdas sin ejecutar HTML", () => {
@@ -85,11 +87,11 @@ test("la revisión conserva cero, encabezados, notas y todas las celdas sin ejec
   assert.equal(html.includes('<img src=x'), false);
 });
 
-test("la revisión avisa cuándo el libro actual reemplaza sus servicios anteriores", () => {
+test("la revisión lista los servicios que el plan explícito retirará, sin afirmar reemplazo automático al leer", () => {
   const preview = sourcePreview();
   preview.replaces = { count: 2, serviceNames: ["Servicio anterior A", "Servicio anterior B"] };
-  const html = ui.renderPreview(preview, ui.draftFor(preview), groups);
-  assert.match(html, /reemplazará los servicios importados anteriormente/);
+  const html = ui.renderPreview(preview, ui.draftFor(preview), groups, { mode: "replace_all", plan: { summary: { removed: 2 }, rows: [], removedTargets: [{ id: "a", name: "Servicio anterior A", groupId: "audio" }, { id: "b", name: "Servicio anterior B", groupId: "audio" }] } });
+  assert.match(html, /Cuadros que se retirarán/);
   assert.match(html, /Servicio anterior A/);
   assert.match(html, /Servicio anterior B/);
 });

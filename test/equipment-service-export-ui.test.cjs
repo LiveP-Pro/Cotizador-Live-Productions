@@ -16,10 +16,11 @@ function harness(fetchResponse, options = {}) {
     constructor(id) { this.id = id; this.dataset = {}; this.listeners = {}; this.disabled = false; this.value = ""; this.textContent = ""; }
     addEventListener(event, handler) { this.listeners[event] = handler; }
     async click() { return this.listeners.click?.(); }
+    querySelectorAll() { return []; }
     focus() {}
     remove() { this.removed = true; }
   }
-  const ids = ["equipmentImportServiceFileButton", "equipmentExportServicesButton", "equipmentServiceImportFileInput", "equipmentServiceImportDialog", "equipmentServiceImportContent", "equipmentServiceImportDialogStatus", "equipmentServiceImportStatus", "equipmentServiceImportCloseButton", "equipmentServiceImportCancelButton", "equipmentServiceImportChooseButton", "equipmentServiceImportSaveButton"];
+  const ids = ["equipmentImportServiceFileButton", "equipmentExportServicesButton", "equipmentServiceImportFileInput", "equipmentServiceImportDialog", "equipmentServiceImportContent", "equipmentServiceImportDialogStatus", "equipmentServiceImportStatus", "equipmentServiceImportCloseButton", "equipmentServiceImportCancelButton", "equipmentServiceImportChooseButton", "equipmentServiceImportSaveButton", "equipmentServiceImportReviewButton", "equipmentServiceImportConfirmDialog", "equipmentServiceImportConfirmContent", "equipmentServiceImportConfirmStatus", "equipmentServiceImportConfirmCloseButton", "equipmentServiceImportConfirmCancelButton", "equipmentServiceImportConfirmAcceptButton"];
   for (const id of ids) elements.set(id, new Element(id));
   const context = vm.createContext({
     module: { exports: {} }, AbortController,

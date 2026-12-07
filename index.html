@@ -702,9 +702,9 @@
             <section class="equipment-service-import-shell">
               <header class="equipment-service-import-header">
                 <div>
-                  <p class="eyebrow">Nuevos tipos de servicio</p>
+                  <p class="eyebrow">Tipos de Servicio</p>
                   <h2 id="equipmentServiceImportTitle">Importar archivo</h2>
-                  <p id="equipmentServiceImportDescription">Revise el contenido y elija dónde guardar cada servicio.</p>
+                  <p id="equipmentServiceImportDescription">Revise todos los cuadros, elija qué desea actualizar y acepte el borrador antes de guardar los cambios.</p>
                 </div>
                 <button id="equipmentServiceImportCloseButton" type="button" aria-label="Cerrar importación">×</button>
               </header>
@@ -714,8 +714,23 @@
                 <div class="equipment-service-import-footer-actions">
                   <button id="equipmentServiceImportChooseButton" type="button">Elegir otro archivo</button>
                   <button id="equipmentServiceImportCancelButton" type="button">Cancelar</button>
-                  <button id="equipmentServiceImportSaveButton" type="button" disabled>Guardar servicios</button>
+                  <button id="equipmentServiceImportReviewButton" type="button" disabled>Revisar cambios</button>
+                  <button id="equipmentServiceImportSaveButton" type="button" disabled>Guardar cambios</button>
                 </div>
+              </footer>
+            </section>
+          </dialog>
+
+          <dialog id="equipmentServiceImportConfirmDialog" class="equipment-service-import-dialog equipment-service-import-confirm-dialog no-print" aria-labelledby="equipmentServiceImportConfirmTitle" aria-describedby="equipmentServiceImportConfirmDescription">
+            <section class="equipment-service-import-shell">
+              <header class="equipment-service-import-header">
+                <div><h2 id="equipmentServiceImportConfirmTitle">Confirmar borrador de importación</h2><p id="equipmentServiceImportConfirmDescription">Revise la acción elegida y los cuadros que se actualizarán.</p></div>
+                <button id="equipmentServiceImportConfirmCloseButton" type="button" aria-label="Cerrar y descartar importación">×</button>
+              </header>
+              <div id="equipmentServiceImportConfirmContent" class="equipment-service-import-content"></div>
+              <footer class="equipment-service-import-footer">
+                <p id="equipmentServiceImportConfirmStatus" role="status" aria-live="polite"></p>
+                <div class="equipment-service-import-footer-actions"><button id="equipmentServiceImportConfirmCancelButton" type="button">Cancelar</button><button id="equipmentServiceImportConfirmAcceptButton" type="button">Aceptar</button></div>
               </footer>
             </section>
           </dialog>

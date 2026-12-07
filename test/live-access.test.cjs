@@ -8,6 +8,14 @@ const owner = (...permissions) => ({ id: "live-developer-dgiant", username: "Dgi
 const bootstrap = () => ({ id: "synthetic-legacy-admin", username: "legacy.sintetico", active: true,
   canActivateDeveloper: true, permissions: [] });
 
+test("service-import comparison requires catalog permission even though planning is read-only", () => {
+  const route = "/api/cuadros-equipo/importar-servicios/plan";
+  for (const user of [null, principal(), principal("equipment.read"), principal("equipment.write"), principal("equipment.read", "equipment.write"), principal("equipment.reports")]) {
+    assert.equal(access.canRoute(user, "POST", route), false);
+  }
+  assert.equal(access.canRoute(principal("equipment.catalog"), "POST", route), true);
+});
+
 test("user administration has no web page or route, including for the protected owner", () => {
   const identities = [null, principal(), principal("users.manage"), owner("users.manage"), bootstrap(),
     { ...owner("users.manage"), active: false }];

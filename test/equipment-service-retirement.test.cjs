@@ -4,6 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const ExcelJS = require("exceljs");
 const { createHarness, inventory } = require("./helpers/equipment-server-harness.cjs");
+const { reviewedPayload } = require("./helpers/equipment-service-plan-test-helpers.cjs");
 
 const version = "synthetic-current";
 const bookName = "Fuente actual sintetica.xlsx";
@@ -31,8 +32,9 @@ async function upload(h, names, { fileName = bookName, replace = true } = {}) {
   assert.equal(response.statusCode, 200, response.body.toString());
   const preview = response.json();
   assert.equal(preview.verification.complete, true);
-  return { preview, payload: { importToken: preview.importToken, baseCatalogVersion: version, replaceExistingByName: replace,
-    services: preview.services.map((service, index) => ({ index, name: service.name, groupId: "audio" })) } };
+  const payload = { importToken: preview.importToken, baseCatalogVersion: version,
+    services: preview.services.map((service, index) => ({ index, name: service.name, groupId: "audio" })) };
+  return { preview, payload: await reviewedPayload(h, payload, replace ? "replace_selected" : "add_new") };
 }
 async function commit(h, uploadResult) {
   const response = await h.dispatch("PUT", "/api/cuadros-equipo/importar-servicios", uploadResult.payload);
@@ -58,7 +60,8 @@ test("an omitted base service stays retired in a fresh GET and after another cur
   let current = await readCurrent(h);
   assert.deepEqual(current.removedServiceIds, ["retired"]);
   assert.equal(current.services.retired, undefined);
-  assert.deepEqual(current.retiredServices.retired, { name: "Servicio retirado", groupId: "audio", bookKey: "fuente actual sintetica.xlsx" });
+  assert.deepEqual(Object.fromEntries(["name", "groupId", "bookKey"].map(key => [key, current.retiredServices.retired[key]])),
+    { name: "Servicio retirado", groupId: "audio", bookKey: "fuente actual sintetica.xlsx" });
   assert.equal(JSON.stringify(current.retiredServices).includes("Equipo base retirado"), false);
   await commit(h, await upload(h, ["Otro servicio actual"], { fileName: "Otra fuente actual.xlsx" }));
   current = await readCurrent(h);
@@ -73,11 +76,13 @@ test("a new version can restore its retired service at the exact id using only i
   const h = fixture(t);
   await retire(h);
   const result = await commit(h, await upload(h, ["Servicio retirado", "Servicio conservado"]));
-  assert.deepEqual(Object.keys(result.services), ["retired", "kept"]);
-  assert.equal(result.updatedCount, 2);
+  assert.ok(result.services.retired);
+  assert.equal(result.updatedCount, 1);
+  assert.equal(result.unchangedCount, 1);
   assert.equal(result.addedCount, 0);
   assert.deepEqual(result.removedServiceIds, []);
   const current = await readCurrent(h);
+  assert.deepEqual(Object.keys(current.services).sort(), ["kept", "retired"]);
   assert.deepEqual(current.removedServiceIds, []);
   assert.deepEqual(current.retiredServices, {});
   assert.deepEqual(current.services.retired.mainSections.flatMap((section) => section.items),
@@ -131,7 +136,9 @@ test("ordinary repeated imports retain their current custom id instead of increm
   const h = fixture(t);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const result = await commit(h, await upload(h, ["Nuevo servicio actual"], { replace: false }));
-    assert.deepEqual(Object.keys(result.services), ["nuevo-servicio-actual"]);
+    assert.deepEqual(Object.keys(result.services), attempt === 0 ? ["nuevo-servicio-actual"] : []);
+    assert.ok((await readCurrent(h)).services["nuevo-servicio-actual"]);
+    if (attempt) assert.equal(result.unchangedCount, 1);
     assert.deepEqual(result.removedServiceIds, []);
   }
 });

@@ -9,6 +9,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
 const { parseInventoryFile } = require("./warehouse-import.cjs");
 const { parseServiceFile, verifyServiceImport } = require("./equipment-service-import.cjs");
+const equipmentServiceImportPlan = require("./equipment-service-import-plan.cjs");
 const { exportServiceWorkbook } = require("./equipment-service-export.cjs");
 const { applyStockIngress, prepareWarehouseSave, nextWarehouseTimestamp } = require("./warehouse-ledger.cjs");
 const { createEquipmentEventStore, calculateEquipmentAvailability, normalizeEvent, effectiveEquipmentProcurementChoice, resolveEquipmentPurchasedLine } = require("./equipment-event-store.cjs");
@@ -60,7 +61,7 @@ const equipmentCatalogOverridesBackupPath = path.join(dataDir, "catalogo-requeri
 const equipmentServiceSourcesDir = path.join(dataDir, "fuentes-requerimiento-equipo");
 const maxBodyBytes = 100 * 1024 * 1024;
 const quoteSequenceStart = 10760n;
-const warehouseAssetVersion = "20261204-observation-reasons-07";
+const warehouseAssetVersion = "20261207-service-import-actions-08";
 const maxWarehouseImportBytes = 15 * 1024 * 1024;
 let activeWarehouseImports = 0;
 const equipmentServiceImportPreviews = new Map();
@@ -639,6 +640,62 @@ function equipmentImportBookServices(catalog, bookKey) {
     .filter(([, service]) => service?.importSource?.bookKey === bookKey));
 }
 
+function equipmentServiceImportCurrentCatalog(base, current) {
+  const groups = new Map((base.groups || []).map(group => {
+    const id = equipmentImportSlug(group.id || group.label);
+    return [id, { ...group, id }];
+  }));
+  for (const [id, group] of Object.entries(current.groups || {})) groups.set(id, { ...group, id });
+  const groupIds = new Map();
+  for (const group of base.groups || []) for (const id of group.serviceIds || []) groupIds.set(id, equipmentImportSlug(group.id || group.label));
+  for (const [groupId, group] of Object.entries(current.groups || {})) for (const id of group.serviceIds || []) groupIds.set(id, groupId);
+  const removed = new Set(current.removedServiceIds || []);
+  const services = Object.fromEntries(Object.entries({ ...(base.services || {}), ...(current.services || {}) })
+    .filter(([id]) => !removed.has(id)).map(([id, service]) => [id, { ...service, groupId: service.groupId || groupIds.get(id) || "",
+      ...(service.importSource ? { importSource: { ...service.importSource,
+        sourceHash: service.importSource.sourceHash || current.imports?.[service.importSource.importId]?.sha256 || "" } } : {}) }]));
+  return { version: base.version, services, groups: [...groups.values()],
+    removedServiceIds: [...removed], retiredServices: current.retiredServices || {} };
+}
+
+function equipmentServiceImportPublicPlan(plan) {
+  return { mode: plan.mode, fingerprint: plan.fingerprint, summary: plan.summary, rows: plan.rows,
+    blockers: plan.blockers, recommendation: plan.recommendation, currentCatalogRevision: plan.catalogRevision,
+    removedTargets: plan.removedTargets || [] };
+}
+
+function equipmentServiceImportReviewedPlan(entry, payload) {
+  const base = currentEquipmentBaseCatalog();
+  if (payload?.baseCatalogVersion !== base.version || entry.baseVersion !== base.version) {
+    throw Object.assign(new Error("El catálogo cambió mientras revisaba. Actualice la página y vuelva a importar el archivo."), { statusCode: 409 });
+  }
+  const current = currentEquipmentImportCatalog(base.version);
+  const catalog = equipmentServiceImportCurrentCatalog(base, current);
+  if (equipmentServiceImportPlan.revision(catalog) !== entry.catalogRevision) {
+    throw Object.assign(new Error("El catálogo cambió en otra pestaña o computadora. Vuelva a importar el archivo para revisar el plan actual; no se guardó ningún cambio."), { statusCode: 409 });
+  }
+  const verification = verifyServiceImport(entry.preview);
+  if (!verification?.complete || entry.preview.verification?.complete !== true) {
+    throw Object.assign(new Error("No se puede guardar: hay celdas o cantidades pendientes de interpretar. Revise las observaciones y corrija el archivo."), { statusCode: 422 });
+  }
+  const plan = equipmentServiceImportPlan.build({ mode: payload.mode === undefined ? "add_new" : payload.mode,
+    decisions: payload.services, services: entry.preview.services, catalog,
+    bookKey: equipmentImportBookKey(entry.preview.source.fileName), sourceHash: entry.preview.source.sha256 });
+  return { base, current, catalog, verification, plan };
+}
+
+async function previewEquipmentServiceImportPlan(payload, request, response) {
+  pruneEquipmentImportPreviews();
+  const entry = equipmentServiceImportPreviews.get(String(payload?.importToken || ""));
+  if (!entry || entry.owner !== equipmentImportOwner(request) || entry.completed) {
+    errorResponse(response, 410, "La revisión del archivo venció o ya se guardó. Vuelva a importarlo para comparar la fuente actual."); return;
+  }
+  try {
+    const { plan } = equipmentServiceImportReviewedPlan(entry, payload);
+    jsonResponse(response, 200, equipmentServiceImportPublicPlan(plan));
+  } catch (error) { errorResponse(response, error.statusCode || 400, error.message || "No se pudo preparar el plan de servicios."); }
+}
+
 function equipmentImportOwner(request) {
   return crypto.createHash("sha256").update(parseCookies(request).cotizador_session || "").digest("hex");
 }
@@ -703,6 +760,9 @@ async function previewEquipmentServiceFile(request, response) {
       existingTargets.push({ id, name: String(service.name || ""), groupId });
       existingTargetFingerprints[id] = JSON.stringify({ groupId, service });
     }
+    const catalog = equipmentServiceImportCurrentCatalog(base, current);
+    const currentCatalogRevision = equipmentServiceImportPlan.revision(catalog);
+    const comparison = equipmentServiceImportPlan.diagnostic(preview.services, catalog);
     pruneEquipmentImportPreviews();
     const bytes = size + Buffer.byteLength(JSON.stringify(preview))
       + Buffer.byteLength(JSON.stringify(existingTargets)) + Buffer.byteLength(JSON.stringify(existingTargetFingerprints))
@@ -719,10 +779,11 @@ async function previewEquipmentServiceFile(request, response) {
       preview, buffer, bytes, owner: equipmentImportOwner(request),
       importId: crypto.randomUUID(), expiresAt: Date.now() + 20 * 60 * 1000,
       baseVersion: base.version, replacementFingerprint: JSON.stringify(replaced),
+      catalogRevision: currentCatalogRevision,
       existingTargets, existingTargetFingerprints, retiredServices: JSON.parse(JSON.stringify(current.retiredServices))
     });
     jsonResponse(response, 200, {
-      ...preview, importToken, existingTargets,
+      ...preview, importToken, existingTargets, currentCatalogRevision, comparison,
       replaces: { count: Object.keys(replaced).length, serviceNames: Object.values(replaced).map((service) => service.name) }
     });
   } catch (error) {
@@ -917,194 +978,97 @@ async function saveImportedEquipmentServices(payload, request, response) {
   pruneEquipmentImportPreviews();
   const entry = equipmentServiceImportPreviews.get(String(payload?.importToken || ""));
   if (!entry || entry.owner !== equipmentImportOwner(request)) {
-    errorResponse(response, 410, "La revisión del archivo venció. Vuelva a importarlo para comparar la fuente actual.");
-    return;
+    errorResponse(response, 410, "La revisión del archivo venció. Vuelva a importarlo para comparar la fuente actual."); return;
   }
+  const mode = payload?.mode === undefined ? "add_new" : payload.mode;
   const decisions = payload?.services;
-  const replaceExistingByName = payload?.replaceExistingByName === true;
-  const decisionFingerprint = JSON.stringify({ services: decisions, replaceExistingByName });
+  const decisionFingerprint = equipmentServiceImportPlan.stable({ mode, baseCatalogVersion: payload?.baseCatalogVersion,
+    services: Array.isArray(decisions) ? [...decisions].sort((a, b) => a?.index - b?.index) : decisions });
   if (entry.completed) {
-    if (decisionFingerprint !== entry.decisionFingerprint) {
-      errorResponse(response, 409, "Este archivo ya se guardó con otra selección. Vuelva a importarlo para cambiarla.");
-    } else jsonResponse(response, 200, entry.completed);
+    if (decisionFingerprint !== entry.decisionFingerprint) errorResponse(response, 409, "Este archivo ya se guardó con otra selección. Vuelva a importarlo para cambiarla.");
+    else jsonResponse(response, 200, entry.completed);
     return;
   }
   try {
-    const base = currentEquipmentBaseCatalog();
-    if (payload?.baseCatalogVersion !== base.version || entry.baseVersion !== base.version) {
-      errorResponse(response, 409, "El catálogo cambió mientras revisaba. Actualice la página y vuelva a importar el archivo.");
-      return;
+    const { base, current, catalog, verification, plan } = equipmentServiceImportReviewedPlan(entry, payload);
+    if (plan.blockers.length) {
+      errorResponse(response, 422, plan.blockers.join(" ")); return;
     }
-    const verification = await verifyServiceImport(entry.preview);
-    if (!verification?.complete || entry.preview.verification?.complete !== true) {
-      errorResponse(response, 422, "No se puede guardar: hay celdas o cantidades pendientes de interpretar. Revise las observaciones y corrija el archivo.");
-      return;
+    if (payload.mode !== undefined && !String(payload.planFingerprint || "").trim()) {
+      errorResponse(response, 428, "Revise y confirme el plan antes de guardar cambios. Falta la versión del plan."); return;
     }
-    const sourceServices = entry.preview.services;
-    if (!Array.isArray(decisions) || decisions.length !== sourceServices.length || !decisions.length) {
-      throw new Error("Debe indicar el destino de todos los servicios del archivo.");
+    if (payload.planFingerprint !== undefined && payload.planFingerprint !== plan.fingerprint) {
+      errorResponse(response, 409, "El plan cambió desde la confirmación. Vuelva a revisarlo antes de guardar; no se aplicó ningún cambio."); return;
     }
-    const chosen = new Map();
-    for (const decision of decisions) {
-      if (!Number.isInteger(decision?.index) || decision.index < 0 || decision.index >= sourceServices.length || chosen.has(decision.index)) {
-        throw new Error("La selección de servicios no es válida.");
-      }
-      chosen.set(decision.index, decision);
+    if (plan.operations.every(operation => operation.kind === "keep") && !plan.removedIds.length) {
+      const result = { groups: current.groups, services: {}, removedServiceIds: current.removedServiceIds,
+        addedCount: 0, updatedCount: 0, unchangedCount: plan.summary.unchanged, removedCount: 0,
+        planSummary: plan.summary, mode: plan.mode, importId: entry.importId, savedAt: current.savedAt, sourceFileUrl: "" };
+      entry.completed = result; entry.decisionFingerprint = decisionFingerprint;
+      entry.buffer = null; entry.preview = null; entry.bytes = Buffer.byteLength(JSON.stringify(result));
+      jsonResponse(response, 200, result); return;
     }
-    const current = currentEquipmentImportCatalog(base.version);
-    const bookKey = equipmentImportBookKey(entry.preview.source.fileName);
-    const replaced = equipmentImportBookServices(current, bookKey);
-    if (JSON.stringify(replaced) !== entry.replacementFingerprint) {
-      errorResponse(response, 409, "Otro usuario actualizó este mismo libro. Vuelva a importarlo para comparar la versión actual.");
-      return;
+    const next = JSON.parse(JSON.stringify(current)), imported = {}, removedIds = new Set(next.removedServiceIds || []);
+    const importedAt = new Date().toISOString(), bookKey = equipmentImportBookKey(entry.preview.source.fileName);
+    const effectiveServices = { ...catalog.services };
+    for (const id of plan.removedIds) {
+      const previous = catalog.services[id];
+      delete next.services[id]; delete effectiveServices[id]; removedIds.add(id);
+      next.retiredServices[id] = { name: String(previous.name || ""), groupId: previous.groupId || "",
+        bookKey: previous.importSource?.bookKey || "", retiredAt: importedAt, retiredByImport: entry.importId };
     }
-    const groupIds = new Map();
-    for (const group of base.groups || []) {
-      const id = equipmentImportSlug(group.id || group.label);
-      for (const serviceId of group.serviceIds || []) groupIds.set(serviceId, id);
-    }
-    for (const [id, group] of Object.entries(current.groups || {})) {
-      for (const serviceId of group.serviceIds || []) groupIds.set(serviceId, id);
-    }
-    const removedIds = new Set(current.removedServiceIds);
-    const currentServices = Object.fromEntries(Object.entries({ ...(base.services || {}), ...(current.services || {}) })
-      .filter(([id]) => !removedIds.has(id)));
-    const nameKey = (value) => String(value || "").normalize("NFD").replace(/\p{Mark}/gu, "")
-      .toLowerCase().replace(/\s+/g, " ").trim();
-    const next = JSON.parse(JSON.stringify(current));
-    const replacedServiceIds = Object.keys(replaced);
-    replacedServiceIds.forEach((id) => {
-      delete next.services[id];
-      removedIds.add(id);
-      next.retiredServices[id] = { name: String(replaced[id].name || ""),
-        groupId: replaced[id].groupId || groupIds.get(id) || "", bookKey };
-    });
-    const groups = new Map((base.groups || []).map((group) => [
-      equipmentImportSlug(group.id || group.label), { ...group, id: equipmentImportSlug(group.id || group.label) }
-    ]));
-    Object.entries(next.groups).forEach(([id, group]) => groups.set(id, { ...group, id }));
-    const imported = {};
-    let addedCount = 0;
-    let updatedCount = 0;
-    const assignedTargets = new Set();
-    const reservedIds = new Set([...Object.keys(base.services || {}), ...Object.keys(next.services), ...current.removedServiceIds]);
-    const importedAt = new Date().toISOString();
-    for (const [index, sourceService] of sourceServices.entries()) {
-      const decision = chosen.get(index);
-      const name = String(decision.name || "").trim();
-      if (!name || name.length > 240) throw new Error("Escriba un nombre de servicio de hasta 240 caracteres.");
-      let groupId = String(decision.groupId || "").trim();
-      if (decision.groupLabel !== undefined) {
-        if (groupId) throw new Error("Elija una categoría existente o una nueva.");
-        const label = String(decision.groupLabel || "").trim();
-        groupId = equipmentImportSlug(label);
-        if (!label || label.length > 200 || !groupId) throw new Error("Escriba un nombre válido para la nueva categoría.");
-        if (groups.has(groupId) && nameKey(groups.get(groupId).label) !== nameKey(label)) {
-          throw new Error("El nombre de la categoría coincide con otra categoría distinta. Cámbielo para mantener los cuadros separados.");
-        }
-        if (!groups.has(groupId)) {
-          const group = { id: groupId, label, serviceIds: [] };
-          next.groups[groupId] = group;
-          groups.set(groupId, group);
-        }
-      }
-      if (!groups.has(groupId)) throw new Error("Seleccione una categoría existente o cree una nueva.");
-      const baseId = equipmentImportSlug(name) || "servicio";
-      let serviceId = baseId, suffix = 2;
-      let targetId = "";
-      if (replaceExistingByName) {
-        const sourceName = nameKey(sourceService.name);
-        const previousTargets = (entry.existingTargets || []).filter((target) => target.groupId === groupId && nameKey(target.name) === sourceName);
-        const targets = Object.entries(currentServices).filter(([id, service]) =>
-          (service.groupId || groupIds.get(id) || "") === groupId && nameKey(service.name) === sourceName);
-        if (JSON.stringify(previousTargets.map((target) => target.id).sort()) !== JSON.stringify(targets.map(([id]) => id).sort())
-          || targets.some(([id, service]) => entry.existingTargetFingerprints[id] !== JSON.stringify({ groupId, service }))) {
-          errorResponse(response, 409, "Un servicio que se iba a actualizar cambió durante la revisión. Vuelva a importar el archivo.");
-          return;
-        }
-        if (targets.length > 1) throw new Error(`Hay varios servicios llamados «${sourceService.name}» en esta categoría. Resuelva la coincidencia antes de actualizar.`);
-        targetId = targets[0]?.[0] || "";
-        if (!targetId) {
-          const retiredMatches = (retired) => Object.entries(retired || {}).filter(([, target]) =>
-            target.bookKey === bookKey && target.groupId === groupId && nameKey(target.name) === sourceName);
-          const previousRetired = retiredMatches(entry.retiredServices);
-          const currentRetired = retiredMatches(current.retiredServices);
-          if (JSON.stringify(previousRetired) !== JSON.stringify(currentRetired)) {
-            errorResponse(response, 409, "Un servicio retirado cambió durante la revisión. Vuelva a importar el archivo.");
-            return;
-          }
-          if (currentRetired.length > 1) throw new Error(`Hay varios servicios retirados llamados «${sourceService.name}» en esta categoría. Revise la coincidencia antes de actualizar.`);
-          targetId = currentRetired[0]?.[0] || "";
-        }
-        if (targetId && assignedTargets.has(targetId)) throw new Error("Dos cuadros del archivo intentan actualizar el mismo servicio. Revise sus nombres y categorías.");
-      }
-      if (targetId) {
-        serviceId = targetId;
-        assignedTargets.add(serviceId);
-        updatedCount += 1;
-      } else {
-        while (reservedIds.has(serviceId)) serviceId = baseId + "-" + suffix++;
-        addedCount += 1;
-      }
-      reservedIds.add(serviceId);
-      removedIds.delete(serviceId);
-      delete next.retiredServices[serviceId];
+    for (const operation of plan.operations) {
+      if (operation.kind === "keep") continue;
+      const index = operation.index, sourceService = entry.preview.services[index], serviceId = operation.targetId;
       const importSource = { authoritative: true, importId: entry.importId, bookKey,
         fileName: entry.preview.source.fileName, sourceName: sourceService.name,
+        sourceHash: entry.preview.source.sha256,
         ...(sourceService.sourceSheet ? { sourceSheet: sourceService.sourceSheet } : {}),
         ...(Number.isInteger(sourceService.sourceTableIndex) ? { sourceTableIndex: sourceService.sourceTableIndex } : {}),
         sourceRefs: sourceService.sourceRefs || [], sourceFileUrl: "/api/cuadros-equipo/fuentes/" + entry.importId };
-      const validatedSections = normalizeEquipmentCatalogSections(sourceService.mainSections.map((section) => ({
+      const validatedSections = normalizeEquipmentCatalogSections(sourceService.mainSections.map(section => ({
         ...section, importSource: { ...(section.importSource || {}), ...importSource }
       })), true);
-      const mainSections = validatedSections.map((section, sectionIndex) => ({
-        ...section, id: entry.importId + "-s" + index + "-" + sectionIndex,
-        notes: sourceService.mainSections[sectionIndex].notes || [],
-        rows: sourceService.mainSections[sectionIndex].rows || []
-      }));
-      if (!mainSections.some((section) => section.items.length)) throw new Error("Cada servicio debe incluir al menos una línea de equipo con cantidad válida.");
-      imported[serviceId] = {
-        name, mainSections, audioOptions: {}, custom: true, groupId, updatedAt: importedAt,
-        importSource
-      };
-      next.services[serviceId] = imported[serviceId];
+      const mainSections = validatedSections.map((section, sectionIndex) => ({ ...section,
+        id: entry.importId + "-s" + index + "-" + sectionIndex,
+        notes: sourceService.mainSections[sectionIndex].notes || [], rows: sourceService.mainSections[sectionIndex].rows || [] }));
+      if (!mainSections.some(section => section.items.length)) throw new Error("Cada servicio debe incluir al menos una línea de equipo con cantidad válida.");
+      const service = { name: operation.name, mainSections, audioOptions: {}, custom: true,
+        ...(sourceService.notes !== undefined ? { notes: JSON.parse(JSON.stringify(sourceService.notes)) } : {}),
+        groupId: operation.groupId, updatedAt: importedAt, importSource };
+      imported[serviceId] = service; next.services[serviceId] = service; effectiveServices[serviceId] = service;
+      removedIds.delete(serviceId); delete next.retiredServices[serviceId];
     }
-    for (const [id, group] of Object.entries(next.groups)) {
-      group.serviceIds = Object.entries(next.services).filter(([, service]) => service.groupId === id).map(([serviceId]) => serviceId);
-    }
-    const removedServiceIds = [...removedIds];
-    next.removedServiceIds = removedServiceIds;
+    // Include surviving base services when rebuilding memberships. A selective
+    // import must not remove an unrelated base service from its visible group.
+    for (const group of plan.groups) next.groups[group.id] = { ...group,
+      serviceIds: Object.entries(effectiveServices).filter(([, service]) => service.groupId === group.id).map(([id]) => id) };
+    next.removedServiceIds = [...removedIds];
     const format = entry.preview.source.format === "pdf" ? "pdf" : "xlsx";
     const sha256 = crypto.createHash("sha256").update(entry.buffer).digest("hex");
-    next.imports[entry.importId] = {
-      id: entry.importId, fileName: entry.preview.source.fileName, format, sha256, importedAt,
-      serviceIds: Object.keys(imported), verification
-    };
-    next.savedAt = importedAt;
-    next.version = 3;
+    next.imports[entry.importId] = { id: entry.importId, fileName: entry.preview.source.fileName, format, sha256,
+      importedAt, serviceIds: plan.operations.map(operation => operation.targetId), verification,
+      mode: plan.mode, planFingerprint: plan.fingerprint, summary: plan.summary,
+      decisions: plan.operations.map(({ index, kind, targetId }) => ({ index, kind, targetId })) };
+    next.savedAt = importedAt; next.version = 3;
     await fsp.mkdir(equipmentServiceSourcesDir, { recursive: true });
-    for (const [fileName, contents] of [
-      [entry.importId + "." + format, entry.buffer],
-      [entry.importId + ".json", JSON.stringify({ ...entry.preview, verification, sha256, importedAt }, null, 2)]
-    ]) {
-      const target = path.join(equipmentServiceSourcesDir, fileName);
-      const temporary = target + ".tmp-" + process.pid;
-      await fsp.writeFile(temporary, contents, { mode: 0o600 });
-      await fsp.rename(temporary, target);
+    for (const [fileName, contents] of [[entry.importId + "." + format, entry.buffer],
+      [entry.importId + ".json", JSON.stringify({ ...entry.preview, verification, sha256, importedAt,
+        appliedPlan: equipmentServiceImportPublicPlan(plan) }, null, 2)]]) {
+      const target = path.join(equipmentServiceSourcesDir, fileName), temporary = target + ".tmp-" + process.pid;
+      await fsp.writeFile(temporary, contents, { mode: 0o600 }); await fsp.rename(temporary, target);
     }
     await writeEquipmentCatalogOverrides(next);
-    const result = { groups: next.groups, services: imported, removedServiceIds, addedCount, updatedCount,
-      importId: entry.importId, savedAt: importedAt,
-      sourceFileUrl: "/api/cuadros-equipo/fuentes/" + entry.importId };
-    entry.completed = result;
-    entry.decisionFingerprint = decisionFingerprint;
-    entry.buffer = null;
-    entry.preview = null;
-    entry.bytes = Buffer.byteLength(JSON.stringify(result));
+    // This is a delta, deliberately without baseCatalogVersion: the existing
+    // browser merger preserves every unrelated current service on selective import.
+    const result = { groups: next.groups, services: imported, removedServiceIds: next.removedServiceIds,
+      addedCount: plan.summary.added, updatedCount: plan.summary.updated, unchangedCount: plan.summary.unchanged,
+      removedCount: plan.summary.removed, planSummary: plan.summary, mode: plan.mode,
+      importId: entry.importId, savedAt: importedAt, sourceFileUrl: "/api/cuadros-equipo/fuentes/" + entry.importId };
+    entry.completed = result; entry.decisionFingerprint = decisionFingerprint;
+    entry.buffer = null; entry.preview = null; entry.bytes = Buffer.byteLength(JSON.stringify(result));
     jsonResponse(response, 200, result);
-  } catch (error) {
-    errorResponse(response, 400, error.message || "No se pudo guardar el servicio importado.");
-  }
+  } catch (error) { errorResponse(response, error.statusCode || 400, error.message || "No se pudo guardar el servicio importado."); }
 }
 
 function downloadEquipmentServiceSource(importId, response) {
@@ -4525,6 +4489,13 @@ async function handleRequest(request, response) {
       }
       response.writeHead(204);
       response.end();
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/cuadros-equipo/importar-servicios/plan") {
+      if (!requireAuth(request, response)) return;
+      const payload = await readJsonBody(request);
+      await previewEquipmentServiceImportPlan(payload, request, response);
       return;
     }
 

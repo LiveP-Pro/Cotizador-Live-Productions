@@ -26,7 +26,7 @@ test('each current worksheet suggests its own category without mixing the parall
   assert.deepEqual(ui.sheetGroupsFor(p), [
     { name: 'Audio', indices: [0, 1] }, { name: 'Iluminación', indices: [2] }, { name: 'Estructuras', indices: [3] }
   ]);
-  const payload = ui.createPayload(p, draft, groups, 'synthetic-base');
+  const payload = ui.createPayload(p, draft, groups, 'synthetic-base', { mode: 'add_new' });
   assert.deepEqual(payload.services.map(s => s.groupId || s.groupLabel), ['actual-audio', 'actual-audio', 'Iluminación', 'Estructuras']);
   assert.equal(JSON.stringify(p), before);
 });
@@ -56,10 +56,10 @@ test('sheets whose category names collide cannot silently collapse into the same
   const p = preview(); p.services = p.services.slice(0, 2);
   p.services[0].sourceSheet = 'Zona A'; p.services[1].sourceSheet = 'Zona-A';
   const draft = ui.draftFor(p, []);
-  assert.match(ui.selectionError(p, draft, []), /mantenerlas separadas/);
-  assert.throws(() => ui.createPayload(p, draft, [], 'current'), /mantenerlas separadas/);
+  assert.match(ui.selectionError(p, draft, [], { mode: 'add_new' }), /mantenerlas separadas/);
+  assert.throws(() => ui.createPayload(p, draft, [], 'current', { mode: 'add_new' }), /mantenerlas separadas/);
   draft[1].newCategory = 'Zona alternativa';
-  assert.equal(ui.selectionError(p, draft, []), '');
+  assert.equal(ui.selectionError(p, draft, [], { mode: 'add_new' }), '');
 });
 
 test('server refuses category identifier collisions instead of mixing tables from distinct new categories', async t => {

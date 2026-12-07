@@ -1,176 +1,81 @@
-const test = require("node:test");
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+"use strict";
+const test = require("node:test"), assert = require("node:assert/strict");
 const ui = require("../equipment-service-import.js");
-
+const { harness, preview: sourcePreview } = require("./helpers/equipment-service-draft-ui-harness.cjs");
 const groups = [{ id: "actual", label: "ACTUAL" }, { id: "otro", label: "OTRO" }];
 function preview() {
-  return {
-    importToken: "synthetic-current-upload", verification: { complete: true },
-    services: ["Iluminación A", "Servicio nuevo"].map((name) => ({ name, mainSections: [{ title: "Equipos", items: [[0, "Equipo de prueba"]] }] })),
-    existingTargets: [{ id: "existing-id", name: "  ILUMINACION  A ", groupId: "actual" }]
-  };
+  return { importToken: "synthetic-current-upload", verification: { complete: true },
+    services: ["Iluminación A", "Servicio nuevo"].map(name => ({ name, mainSections: [{ title: "Equipos", items: [[0, "Equipo de prueba"]] }] })),
+    existingTargets: [{ id: "existing-id", name: "  ILUMINACION  A ", groupId: "actual" }] };
 }
-const selections = () => preview().services.map((service) => ({ name: service.name, category: "actual", newCategory: "" }));
+const selections = () => preview().services.map(service => ({ name: service.name, category: "actual", newCategory: "" }));
 
-test("la actualización exige marcar la opción y el payload anterior no cambia", () => {
-  const p = preview();
-  const original = JSON.stringify(p);
-  assert.equal("replaceExistingByName" in ui.createPayload(p, selections(), groups, "base"), false);
-  assert.equal("replaceExistingByName" in ui.createPayload(p, selections(), groups, "base", { replaceExistingByName: false }), false);
-  assert.equal(ui.createPayload(p, selections(), groups, "base", { replaceExistingByName: true }).replaceExistingByName, true);
-  assert.equal(JSON.stringify(p), original);
-  assert.deepEqual(ui.draftFor(p)[0], { name: "Iluminación A", category: "", newCategory: "" });
-});
-
-test("la revisión cuenta coincidencias por nombre del archivo y categoría exacta", () => {
-  const p = preview();
-  const selected = selections();
-  const options = { replaceExistingByName: true };
-  let html = ui.renderPreview(p, selected, groups, options);
-  assert.match(html, /Se actualizarán 1 servicios existentes y se agregarán 1 servicios nuevos/);
-  assert.match(html, /id="equipmentImportReplaceExisting" type="checkbox" checked/);
-  assert.match(html, /class="equipment-service-import-quantity">0<\/td>/);
-  selected[0].name = "Nombre nuevo del servicio actualizado";
-  assert.match(ui.renderPreview(p, selected, groups, options), /Se actualizarán 1 servicios existentes/);
-  selected[0].category = "otro";
-  assert.match(ui.renderPreview(p, selected, groups, options), /Se actualizarán 0 servicios existentes y se agregarán 2 servicios nuevos/);
-});
-
-test("la revisión no equipara signos, modelos, categorías nuevas ni equipos", () => {
-  const p = preview();
-  p.existingTargets[0].name = "Iluminación-A";
-  let html = ui.renderPreview(p, selections(), groups, { replaceExistingByName: true });
-  assert.match(html, /Se actualizarán 0 servicios existentes/);
-  p.existingTargets[0].name = "Iluminación A";
-  const selected = selections();
-  selected[0].category = ui.NEW_CATEGORY;
-  selected[0].newCategory = "Nueva";
-  html = ui.renderPreview(p, selected, groups, { replaceExistingByName: true });
-  assert.match(html, /Se actualizarán 0 servicios existentes/);
-});
-
-test("una coincidencia ambigua bloquea actualizar pero conserva la importación normal", () => {
-  const p = preview();
-  p.existingTargets.push({ id: "another-id", name: "Iluminación A", groupId: "actual" });
-  assert.match(ui.selectionError(p, selections(), groups, { replaceExistingByName: true }), /varios servicios existentes/);
-  assert.throws(() => ui.createPayload(p, selections(), groups, "base", { replaceExistingByName: true }), /varios servicios existentes/);
-  assert.equal(ui.selectionError(p, selections(), groups), "");
-  assert.doesNotThrow(() => ui.createPayload(p, selections(), groups, "base"));
-  assert.match(ui.renderPreview(p, selections(), groups, { replaceExistingByName: true }), /No se puede decidir cuál actualizar/);
-});
-
-test("los metadatos ausentes conservan el control desmarcado y cero coincidencias", () => {
-  const p = preview();
-  delete p.existingTargets;
-  const html = ui.renderPreview(p, selections(), groups);
-  assert.match(html, /id="equipmentImportReplaceExisting" type="checkbox" \/>/);
-  assert.match(html, /Hay 0 coincidencias/);
-  assert.equal(ui.createPayload(p, selections(), groups, "base", { replaceExistingByName: true }).replaceExistingByName, true);
-});
-
-function harness(sourcePreview, saveResponses = []) {
-  const elements = new Map();
-  class Element {
-    constructor(id) { this.id = id; this.dataset = {}; this.listeners = {}; this.value = ""; this.open = false; this.checked = false; this.disabled = false; this.hidden = false; this.textContent = ""; this.children = []; }
-    set innerHTML(html) {
-      this.html = html;
-      this.children = [];
-      for (const match of html.matchAll(/<(input|select|button|p|label)\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
-        const child = new Element(match[3]);
-        child.checked = /\schecked(?:\s|$)/.test(match[2]);
-        child.hidden = /\shidden(?:\s|$)/.test(match[2]);
-        child.value = match[2].match(/\bvalue="([^"]*)"/)?.[1] || "";
-        const field = match[2].match(/data-import-field="([^"]+)"/)?.[1];
-        const index = match[2].match(/data-import-index="([^"]+)"/)?.[1];
-        if (field) child.dataset.importField = field;
-        if (index) child.dataset.importIndex = index;
-        elements.set(child.id, child);
-        this.children.push(child);
-      }
-    }
-    get innerHTML() { return this.html || ""; }
-    addEventListener(event, handler) { (this.listeners[event] ||= []).push(handler); }
-    async emit(event, target = this) { for (const handler of this.listeners[event] || []) await handler({ target, preventDefault() {} }); }
-    querySelector(selector) {
-      if (selector === '[data-import-field="category"]') return this.children.find((child) => child.dataset.importField === "category");
-      if (selector.startsWith("[data-import-new-category=")) return { hidden: true };
-      return null;
-    }
-    querySelectorAll() { return this.children; }
-    showModal() { this.open = true; }
-    close() { this.open = false; }
-    focus() {}
-    click() {}
+test("la revisión exige una de las tres acciones explícitas y el payload conserva solamente esa decisión", () => {
+  const p = preview(), original = JSON.stringify(p);
+  assert.throws(() => ui.createPayload(p, selections(), groups, "base"), /Elija qué desea hacer/);
+  for (const mode of ["replace_all", "replace_selected", "add_new"]) {
+    const payload = ui.createPayload(p, selections(), groups, "base", { mode });
+    assert.equal(payload.mode, mode); assert.equal("replaceExistingByName" in payload, false);
   }
-  for (const id of ["equipmentImportServiceFileButton", "equipmentServiceImportFileInput", "equipmentServiceImportDialog", "equipmentServiceImportContent", "equipmentServiceImportDialogStatus", "equipmentServiceImportStatus", "equipmentServiceImportCloseButton", "equipmentServiceImportCancelButton", "equipmentServiceImportChooseButton", "equipmentServiceImportSaveButton"]) elements.set(id, new Element(id));
-  const bodies = [];
-  const context = vm.createContext({ module: { exports: {} }, AbortController, document: { getElementById: (id) => elements.get(id) }, fetch: async (_url, init) => {
-    if (init.method === "PUT") {
-      bodies.push(JSON.parse(init.body));
-      return saveResponses.shift() || { ok: true, json: async () => ({ updatedCount: 1, addedCount: 1 }) };
-    }
-    return { ok: true, json: async () => sourcePreview };
-  } });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "equipment-service-import.js"), "utf8"), context);
-  const instance = context.module.exports.init({ groups, baseVersion: "synthetic-base" });
-  return { instance, bodies, get: (id) => elements.get(id), async importFile() { await instance.openFile({ name: "Synthetic.xlsx", size: 4, arrayBuffer: async () => new ArrayBuffer(4) }); }, async bulk(category = "actual") {
-    elements.get("equipmentImportBulkCategory").value = category;
-    await elements.get("equipmentServiceImportContent").emit("click", { closest: (selector) => selector === "#equipmentImportApplyBulkCategory" });
-  }, async toggle(value) {
-    elements.get("equipmentImportReplaceExisting").checked = value;
-    await elements.get("equipmentServiceImportContent").emit("change", elements.get("equipmentImportReplaceExisting"));
-  } };
-}
-
-test("marcar, aplicar categoría a todos y cambiar una categoría conserva el estado y los conteos", async () => {
-  const h = harness(preview());
-  await h.importFile();
-  assert.equal(h.instance.getState().replaceExistingByName, false);
-  await h.toggle(true);
-  await h.bulk();
-  assert.equal(h.instance.getState().replaceExistingByName, true);
-  assert.equal(h.get("equipmentImportReplaceExisting").checked, true);
-  assert.match(h.get("equipmentServiceImportContent").innerHTML, /Se actualizarán 1 servicios existentes/);
-  const category = h.get("equipmentImportServiceCategory0");
-  category.value = "otro";
-  await h.get("equipmentServiceImportContent").emit("change", category);
-  assert.match(h.get("equipmentImportReplacementSummary").textContent, /Se actualizarán 0 servicios existentes y se agregarán 2 servicios nuevos/);
-  await h.toggle(false);
-  assert.equal(h.instance.getState().replaceExistingByName, false);
+  assert.equal(JSON.stringify(p), original); assert.deepEqual(ui.draftFor(p)[0], { name: "Iluminación A", category: "", newCategory: "" });
 });
 
-test("un fallo al guardar conserva la opción para reintentar y muestra los conteos confirmados", async () => {
-  const h = harness(preview(), [{ ok: false, json: async () => ({ error: "Reintente con la selección actual" }) }]);
-  await h.importFile();
-  await h.bulk();
-  await h.toggle(true);
-  await h.get("equipmentServiceImportSaveButton").emit("click");
-  assert.equal(h.instance.getState().replaceExistingByName, true);
-  assert.equal(h.get("equipmentImportReplaceExisting").checked, true);
-  assert.equal(h.get("equipmentServiceImportSaveButton").disabled, false);
-  assert.match(h.get("equipmentServiceImportDialogStatus").textContent, /Reintente/);
-  await h.get("equipmentServiceImportSaveButton").emit("click");
-  assert.equal(h.bodies.length, 2);
-  assert.ok(h.bodies.every((body) => body.replaceExistingByName === true));
-  assert.match(h.get("equipmentServiceImportStatus").textContent, /Se actualizaron 1 servicios existentes y se agregaron 1 servicios nuevos/);
-  await h.importFile();
-  assert.equal(h.instance.getState().replaceExistingByName, false);
-  assert.equal(h.get("equipmentImportReplaceExisting").checked, false);
+test("la revisión muestra el diagnóstico del servidor, sus cantidades y los servicios que se retirarán", () => {
+  const p = preview(), plan = { summary: { added: 1, updated: 1, unchanged: 0, removed: 1 }, rows: [{ index: 0, status: "changed", targetId: "existing-id" }, { index: 1, status: "new" }], blockers: [], removedTargets: [{ id: "old", name: "Servicio retirado de prueba", groupId: "actual" }] };
+  const html = ui.renderPreview(p, selections(), groups, { mode: "replace_all", plan });
+  assert.match(html, /1 nuevos · 1 por sustituir · 0 sin cambios · 1 por quitar/); assert.match(html, /Con cambios/);
+  assert.match(html, /Servicio retirado de prueba/); assert.match(html, /ILUMINACION  A/); assert.match(html, /quantity">0<\/td>/);
 });
 
-test("la ambigüedad impide el botón guardar y desmarcar restaura el flujo habitual", async () => {
-  const p = preview();
-  p.existingTargets.push({ id: "ambiguous", name: "Iluminación A", groupId: "actual" });
-  const h = harness(p);
-  await h.importFile();
-  await h.bulk();
-  assert.equal(h.get("equipmentServiceImportSaveButton").disabled, false);
-  await h.toggle(true);
-  assert.equal(h.get("equipmentServiceImportSaveButton").disabled, true);
-  assert.match(h.get("equipmentServiceImportDialogStatus").textContent, /varios servicios existentes/);
-  await h.toggle(false);
-  assert.equal(h.get("equipmentServiceImportSaveButton").disabled, false);
+test("la UI no infiere equivalencias por signos, modelos ni categoría y sólo envía el destino explícito", () => {
+  const p = preview(); p.existingTargets[0].name = "Iluminación-A";
+  const selected = selections(); selected[0].category = "otro"; selected[0].name = "Iluminación modelo B";
+  const automatic = ui.createPayload(p, selected, groups, "base", { mode: "replace_selected" });
+  assert.equal(automatic.services[0].name, "Iluminación modelo B"); assert.equal(automatic.services[0].groupId, "otro"); assert.equal("targetId" in automatic.services[0], false);
+  selected[0].targetId = "existing-id";
+  assert.equal(ui.createPayload(p, selected, groups, "base", { mode: "replace_selected" }).services[0].targetId, "existing-id");
+  assert.equal("targetId" in ui.createPayload(p, selected, groups, "base", { mode: "add_new" }).services[0], false);
+});
+
+test("una coincidencia ambigua permanece bloqueada y cambiar de acción no la guarda sin otra revisión", async () => {
+  const h = harness({ plan: async call => ({ ok: true, status: 200, json: async () => ({ mode: call.body.mode, fingerprint: "a".repeat(64), summary: { added: 0, updated: 0, unchanged: 0, removed: 0 }, rows: [{ index: 0, status: "ambiguous" }], blockers: ["Hay varios servicios actuales con el mismo nombre y categoría."] }) }) });
+  await h.open(); await h.mode("replace_selected"); await h.review(); assert.equal(h.get("equipmentServiceImportSaveButton").disabled, true);
+  assert.match(h.get("equipmentServiceImportContent").innerHTML, /varios servicios/);
+  await h.mode("add_new"); assert.equal(h.instance.getState().approvedFingerprint, ""); assert.equal(h.get("equipmentServiceImportSaveButton").disabled, true); assert.equal(h.put().length, 0);
+});
+
+test("sin metadatos de correspondencia no se inventan destinos ni una decisión de actualización", () => {
+  const p = preview(); delete p.existingTargets;
+  const html = ui.renderPreview(p, selections(), groups);
+  assert.equal((html.match(/type="radio"/g) || []).length, 3); assert.doesNotMatch(html, /checked/);
+  assert.ok(ui.draftFor(p).every(selection => !selection.targetId));
+  assert.equal(ui.createPayload(p, selections(), groups, "base", { mode: "replace_selected" }).mode, "replace_selected");
+});
+
+test("aplicar categoría a todos conserva la acción y editar una categoría invalida una revisión aceptada", async () => {
+  const p = sourcePreview(); p.services.push({ ...structuredClone(p.services[0]), name: "Segundo servicio actual" });
+  const h = harness({ preview: p }); await h.open(); await h.mode("replace_selected");
+  h.get("equipmentImportBulkCategory").value = "audio"; await h.get("equipmentServiceImportContent").emit("click", { target: h.get("equipmentImportApplyBulkCategory") });
+  assert.equal(h.instance.getState().mode, "replace_selected"); assert.ok(h.instance.getState().selections.every(selection => selection.category === "audio"));
+  await h.review(); await h.accept(); assert.ok(h.instance.getState().approvedFingerprint);
+  const category = h.get("equipmentImportServiceCategory0"); category.value = ui.NEW_CATEGORY;
+  await h.get("equipmentServiceImportContent").emit("change", { target: category });
+  assert.equal(h.instance.getState().approvedFingerprint, ""); assert.equal(h.get("equipmentServiceImportSaveButton").disabled, true);
+});
+
+test("un fallo al guardar permite reintentar exactamente la misma acción y anuncia los conteos confirmados", async () => {
+  let fail = true;
+  const h = harness({ save: async () => fail ? (fail = false, { ok: false, status: 503, json: async () => ({ error: "Reintente con la selección actual" }) })
+    : { ok: true, status: 200, json: async () => ({ services: {}, groups: {}, updatedCount: 1, addedCount: 1 }) } });
+  await h.open(); await h.mode("replace_selected"); await h.review(); await h.accept(); await h.click("equipmentServiceImportSaveButton");
+  assert.equal(h.instance.getState().mode, "replace_selected"); assert.equal(h.get("equipmentServiceImportSaveButton").disabled, false); assert.match(h.get("equipmentServiceImportDialogStatus").textContent, /Reintente/);
+  await h.click("equipmentServiceImportSaveButton"); assert.deepEqual(h.put()[0].body, h.put()[1].body);
+  assert.match(h.get("equipmentServiceImportStatus").textContent, /1 cuadros sustituidos · 1 nuevos · 0 sin cambios · 0 quitados/); await h.open(); assert.equal(h.instance.getState().approvedFingerprint, "");
+});
+
+test("dos cuadros no pueden elegir el mismo destino existente y un destino desconocido se rechaza", () => {
+  const p = preview(), selected = selections(); selected.forEach(selection => { selection.targetId = "existing-id"; });
+  assert.match(ui.selectionError(p, selected, groups, { mode: "replace_selected" }), /mismo servicio/);
+  selected[1].targetId = "no-longer-current";
+  assert.match(ui.selectionError(p, selected, groups, { mode: "replace_selected" }), /ya no está disponible/);
 });

@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const ExcelJS = require("exceljs");
 const { createHarness, inventory } = require("./helpers/equipment-server-harness.cjs");
+const { reviewedPayload } = require("./helpers/equipment-service-plan-test-helpers.cjs");
 
 const version = "synthetic-current";
 function service(name = "Servicio sintetico", quantity = 9) {
@@ -31,8 +32,9 @@ async function upload(h, names = ["Servicio sintetico"], fileName = "Fuente nuev
   assert.equal(response.statusCode, 200, response.body.toString());
   const preview = response.json();
   assert.equal(preview.verification.complete, true);
-  return { preview, payload: { importToken: preview.importToken, baseCatalogVersion: version, replaceExistingByName: true,
-    services: preview.services.map((entry, index) => ({ index, name: entry.name, groupId: "audio" })) } };
+  const payload = { importToken: preview.importToken, baseCatalogVersion: version,
+    services: preview.services.map((entry, index) => ({ index, name: entry.name, groupId: "audio" })) };
+  return { preview, payload: await reviewedPayload(h, payload) };
 }
 function readPrivate(h) { return JSON.parse(fs.readFileSync(h.paths.equipmentCatalogOverridesPath, "utf8")); }
 
@@ -87,7 +89,7 @@ test("matching uses the original source name with exact category and only normal
   }, [{ label: "Audio", serviceIds: ["audio-target"] }, { id: "different", label: "Otra", serviceIds: ["other-category"] }]);
   const { payload } = await upload(h);
   payload.services[0].name = "Nombre visible actualizado";
-  const response = await h.dispatch("PUT", "/api/cuadros-equipo/importar-servicios", payload);
+  const response = await h.dispatch("PUT", "/api/cuadros-equipo/importar-servicios", await reviewedPayload(h, payload));
   assert.equal(response.statusCode, 200, response.body.toString());
   assert.deepEqual(Object.keys(response.json().services), ["audio-target"]);
   assert.equal(response.json().services["audio-target"].name, "Nombre visible actualizado");
@@ -110,7 +112,7 @@ test("ambiguous same-name services in one group block the entire update", async 
   writeBase(h, { first: service(), second: service("SERVÍCIO SINTÉTICO") });
   const { payload } = await upload(h);
   const response = await h.dispatch("PUT", "/api/cuadros-equipo/importar-servicios", payload);
-  assert.equal(response.statusCode, 400);
+  assert.equal(response.statusCode, 422);
   assert.match(response.json().error, /varios servicios/);
   assert.equal(fs.existsSync(h.paths.equipmentCatalogOverridesPath), false);
   assert.equal(fs.existsSync(h.paths.equipmentServiceSourcesDir), false);
@@ -149,7 +151,7 @@ test("two source sheets cannot overwrite the same existing target within one imp
   writeBase(h, { target: service() });
   const { payload } = await upload(h, ["Servicio sintetico", "SERVÍCIO SINTÉTICO"]);
   const response = await h.dispatch("PUT", "/api/cuadros-equipo/importar-servicios", payload);
-  assert.equal(response.statusCode, 400);
+  assert.equal(response.statusCode, 422);
   assert.match(response.json().error, /mismo servicio/);
   assert.equal(fs.existsSync(h.paths.equipmentCatalogOverridesPath), false);
   assert.equal(fs.existsSync(h.paths.equipmentServiceSourcesDir), false);
@@ -164,7 +166,8 @@ test("a repeated replacement keeps the same id and the same-source replacement s
     const response = await h.dispatch("PUT", "/api/cuadros-equipo/importar-servicios", payload);
     assert.equal(response.statusCode, 200, response.body.toString());
     assert.deepEqual(Object.keys(response.json().services), ["stable-id"]);
-    assert.equal(response.json().updatedCount, 1);
+    assert.equal(response.json().updatedCount, attempt === 0 ? 1 : 0);
+    if (attempt) assert.equal(response.json().unchangedCount, 1);
     assert.equal(response.json().addedCount, 0);
     assert.deepEqual(Object.keys(readPrivate(h).services), ["stable-id"]);
   }
@@ -180,19 +183,18 @@ test("idempotency includes the replacement decision and unchanged retries write 
   const retry = await h.dispatch("PUT", "/api/cuadros-equipo/importar-servicios", payload);
   assert.equal(retry.statusCode, 200);
   assert.deepEqual(retry.json(), first.json());
-  assert.equal((await h.dispatch("PUT", "/api/cuadros-equipo/importar-servicios", { ...payload, replaceExistingByName: false })).statusCode, 409);
+  assert.equal((await h.dispatch("PUT", "/api/cuadros-equipo/importar-servicios", { ...payload, mode: "add_new" })).statusCode, 409);
   assert.deepEqual(fs.readFileSync(h.paths.equipmentCatalogOverridesPath), before);
   assert.equal(fs.readdirSync(h.paths.equipmentServiceSourcesDir).length, 2);
 });
 
-test("the default import keeps its existing create-with-suffix behavior", async (t) => {
+test("the conservative default refuses a changed existing service instead of creating a duplicate suffix", async (t) => {
   const h = createHarness(t);
   writeBase(h, { "servicio-sintetico": service() });
   const { payload } = await upload(h);
-  delete payload.replaceExistingByName;
+  delete payload.mode; delete payload.planFingerprint;
   const response = await h.dispatch("PUT", "/api/cuadros-equipo/importar-servicios", payload);
-  assert.equal(response.statusCode, 200, response.body.toString());
-  assert.deepEqual(Object.keys(response.json().services), ["servicio-sintetico-2"]);
-  assert.equal(response.json().addedCount, 1);
-  assert.equal(response.json().updatedCount, 0);
+  assert.equal(response.statusCode, 422, response.body.toString());
+  assert.equal(fs.existsSync(h.paths.equipmentCatalogOverridesPath), false);
+  assert.equal(fs.existsSync(h.paths.equipmentServiceSourcesDir), false);
 });

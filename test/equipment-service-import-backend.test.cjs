@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const ExcelJS = require("exceljs");
 const { createHarness } = require("./helpers/equipment-server-harness.cjs");
+const { reviewedPayload } = require("./helpers/equipment-service-plan-test-helpers.cjs");
 
 async function sourceWorkbook() {
   const book = new ExcelJS.Workbook();
@@ -31,7 +32,7 @@ async function upload(h, options = {}) {
   assert.equal(preview.verification.complete, true);
   const payload = { importToken: preview.importToken, baseCatalogVersion: "synthetic-current",
     services: preview.services.map((service, index) => ({ index, name: service.name, groupId: "audio" })) };
-  return { buffer, preview, payload };
+  return { buffer, preview, payload: await reviewedPayload(h, payload) };
 }
 
 test("verified service import stores authoritative source metadata, zero, headings and notes", async (t) => {
