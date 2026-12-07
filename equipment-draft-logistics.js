@@ -397,6 +397,8 @@
       const selectionSignature = `draft-selection-${fingerprint(selected.map(route => ({ id: route.id, quantity: route.quantity, note: route.note || "" })).sort((a, b) => a.id.localeCompare(b.id)))}`;
       const safeComplementRecommendations = [];
       const conditionalComplementRecommendations = [];
+      const safeComplementOptions = [];
+      const conditionalComplementOptions = [];
       // Suggestions preserve the accepted plan. They use only its exact
       // destination gaps and the origin's remaining owned custody; a higher
       // source-affinity score cannot replace another accepted destination.
@@ -506,6 +508,7 @@
                 handlingMinutes: first.handlingMinutes, arrivalAt: first.arrivalAt || "", source: "estimate", requiresConfirmation: true } } : {}),
             baseSelectionSignature: selectionSignature, baselineSnapshotId: snapshotId,
             productionMutations: 0 };
+          (requiresTimeVerification ? conditionalComplementOptions : safeComplementOptions).push(recommendation);
           const destinationBest = requiresTimeVerification ? conditionalBest : best;
           const previous = destinationBest.get(first.toEventId);
           if (!previous || recommendation.incrementalCoverage > previous.incrementalCoverage + 1e-9
@@ -517,7 +520,7 @@
       }
 
       return { events: originalEvents, rows, candidates, selectedTransfers: selected.map((candidate) => ({ ...candidate, selected: true, transfer: routeTransfer(candidate) })),
-        safeComplementRecommendations, conditionalComplementRecommendations, selectionSignature,
+        safeComplementRecommendations, conditionalComplementRecommendations, safeComplementOptions, conditionalComplementOptions, selectionSignature,
         eventDeliveryPlans: deliveryEventsForSelection().map(event => ({ eventId: event.id, equipmentDeliveryPlan: copy(list(event.equipmentDeliveryPlan)) })),
         deliveryAuthorizedTransferIds: selected.filter(candidate => candidate.deliveryPhase === "event" && deliveryAuthorizations.has(candidate.id)).map(candidate => candidate.id),
         releasedDeliveryTransferIds,

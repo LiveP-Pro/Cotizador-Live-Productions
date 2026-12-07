@@ -212,3 +212,65 @@ test("una referencia ocupada no oculta el aporte útil del mismo origen y su sal
   assert.ok(plan.eventDeliveryPlans.every(entry => entry.equipmentDeliveryPlan.length === 0));
   assert.equal(JSON.stringify(data), before);
 });
+
+test("el selector conserva todos los orígenes viables aunque no sean el mejor complemento automático", () => {
+  const data = fixture(), main = pendingTravel(data), before = JSON.stringify(data);
+  const plan = analyze(data, { selectedTransferIds: main.selectedTransferIds });
+  const choices = plan.safeComplementOptions.filter(entry => entry.toEventId === "destino");
+  assert.deepEqual(choices.map(entry => [entry.fromEventId, entry.incrementalPercentage]).sort(), [["mayor-afinidad", 10], ["mayor-aporte", 20]]);
+  assert.equal(recommendation(plan).fromEventId, "mayor-aporte");
+  assert.equal(plan.conditionalComplementOptions.length, 0);
+  assert.equal(new Set(choices.map(entry => JSON.stringify([entry.fromEventId, entry.toEventId, entry.deliveryPhase]))).size, choices.length);
+  for (const choice of choices) {
+    assert.equal(choice.validated, true); assert.equal(choice.inventoryValidated, true);
+    assert.equal(choice.baseSelectionSignature, plan.selectionSignature); assert.equal(choice.baselineSnapshotId, plan.snapshotId);
+    assert.ok(plan.selectedTransferIds.every(id => choice.selectedTransferIds.includes(id)));
+    assert.equal(choice.deliveryPhase, "event"); assert.equal(choice.deliveryNeededAt, data.events[3].startAt);
+  }
+  assert.equal(plan.selectedTransfers.length, 8); assert.equal(JSON.stringify(data), before);
+});
+
+test("los orígenes pendientes de traslado también se exponen por separado sin aplicarlos", () => {
+  const data = fixture(), main = pendingTravel(data);
+  const routeEstimates = options(data.events).routeEstimates.filter(route => !["Sede mayor-aporte", "Sede mayor-afinidad"].includes(route.fromPlace) || route.toPlace !== "Sede destino");
+  const plan = analyze(data, { selectedTransferIds: main.selectedTransferIds, routeEstimates });
+  const pending = plan.conditionalComplementOptions.filter(entry => entry.toEventId === "destino");
+  const ready = plan.safeComplementOptions.filter(entry => entry.toEventId === "destino");
+  assert.deepEqual(pending.map(entry => [entry.fromEventId, entry.incrementalPercentage]).sort(), [["mayor-afinidad", 10], ["mayor-aporte", 20]]);
+  assert.equal(ready.length, 0); assert.equal(conditional(plan).fromEventId, "mayor-aporte");
+  for (const choice of pending) {
+    assert.equal(choice.validated, false); assert.equal(choice.inventoryValidated, true); assert.equal(choice.requiresTimeVerification, true);
+    assert.equal(choice.baseSelectionSignature, plan.selectionSignature); assert.equal(choice.baselineSnapshotId, plan.snapshotId);
+    assert.ok(plan.selectedTransferIds.every(id => choice.selectedTransferIds.includes(id)));
+  }
+  assert.equal(plan.selectedTransfers.length, 8); assert.ok(plan.eventDeliveryPlans.every(entry => entry.equipmentDeliveryPlan.length === 0));
+});
+
+test("al elegir primero una alternativa los demás orígenes solo ofrecen el saldo pendiente real", () => {
+  const data = fixture(), main = pendingTravel(data), initial = analyze(data, { selectedTransferIds: main.selectedTransferIds });
+  const alternative = initial.safeComplementOptions.find(entry => entry.toEventId === "destino" && entry.fromEventId === "mayor-afinidad");
+  const afterAlternative = apply(data, initial, alternative);
+  assert.deepEqual(afterAlternative.invalidSelections, []);
+  const remainder = afterAlternative.safeComplementOptions.find(entry => entry.toEventId === "destino" && entry.fromEventId === "mayor-aporte");
+  assert.ok(remainder); assert.equal(remainder.coveredPercentageBefore, 90); assert.equal(remainder.incrementalPercentage, 10);
+  assert.deepEqual(remainder.items.map(item => [item.warehouseInventoryId, item.quantity]), [["i", 1]]);
+  assert.equal(remainder.projectedCoveredPercentage, 100); assert.equal(remainder.pendingPercentageAfter, 0);
+  assert.ok(afterAlternative.selectedTransferIds.every(id => remainder.selectedTransferIds.includes(id)));
+  const completed = apply(data, afterAlternative, remainder);
+  assert.deepEqual(completed.invalidSelections, []);
+  assert.equal(completed.selectedTransfers.filter(route => route.toEventId === "destino" && route.warehouseInventoryId === "j").reduce((sum, route) => sum + route.quantity, 0), 1);
+  assert.equal(completed.safeComplementOptions.filter(entry => entry.toEventId === "destino").length, 0);
+  assert.equal(completed.conditionalComplementOptions.filter(entry => entry.toEventId === "destino").length, 0);
+});
+
+test("sin unidades propias disponibles no aparece un origen elegible ni se fuerza cobertura completa", () => {
+  const data = fixture();
+  for (const item of data.inventory.state.items) if (["i", "j"].includes(item.id)) item.quantity = 0;
+  const plan = pendingTravel(data);
+  assert.equal(plan.safeComplementOptions.filter(entry => entry.toEventId === "destino").length, 0);
+  assert.equal(plan.conditionalComplementOptions.filter(entry => entry.toEventId === "destino").length, 0);
+  assert.equal(plan.safeComplementRecommendations.filter(entry => entry.toEventId === "destino").length, 0);
+  assert.equal(plan.conditionalComplementRecommendations.filter(entry => entry.toEventId === "destino").length, 0);
+  assert.equal(plan.selectedTransfers.length, 8); assert.ok(plan.selectedTransfers.every(route => route.fromEventId === "principal"));
+  assert.ok(plan.eventDeliveryPlans.every(entry => entry.equipmentDeliveryPlan.length === 0));
+});

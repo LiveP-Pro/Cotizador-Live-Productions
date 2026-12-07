@@ -29,12 +29,12 @@ function report(input, scope, patch = {}) {
 }
 function rows(markup, className) { return markup.match(new RegExp(`<table class="${className}">([\\s\\S]*?)<\\/table>`))?.[1] || ''; }
 
-test('cada uno de los tres PDF contiene un único par aunque el plan tenga orígenes complementarios', () => {
+test('cada uno de los cuatro PDF contiene un único par aunque el plan tenga orígenes complementarios', () => {
   const input = fixture(), before = JSON.stringify(input.payload);
   for (const [from, scope] of [['principal', pair()], ['complemento', pair('complemento')]]) {
     const model = report(input, scope), snapshot = JSON.stringify(model);
-    for (const [mode, kind] of [['transfer', 'transfer-card'], ['completion', 'completion-card'], ['unused', 'unused-card']]) {
-      const markup = Reporting.renderEquipmentReportHtml({ ...model, transferReportView: mode === 'unused' ? 'unused' : '' }, mode === 'unused' ? 'transfer' : mode);
+    for (const [mode, kind] of [['transfer', 'transfer-card'], ['completion', 'completion-card'], ['unused', 'unused-card'], ['used', 'used-card']]) {
+      const markup = Reporting.renderEquipmentReportHtml({ ...model, transferReportView: ['unused', 'used'].includes(mode) ? mode : '' }, ['unused', 'used'].includes(mode) ? 'transfer' : mode);
       assert.equal((markup.match(new RegExp(`class="${kind}"`, 'g')) || []).length, 1);
       assert.match(markup, new RegExp(`Cliente ${from} · Lugar ${from}`));
       assert.match(markup, /Cliente destino · Lugar destino/);
@@ -48,7 +48,7 @@ test('cada uno de los tres PDF contiene un único par aunque el plan tenga oríg
         const pending = rows(markup, 'completion-items');
         assert.doesNotMatch(pending, /Audio &lt;QA&gt;|Cable QA/);
         assert.match(pending, /<td class="number">4<\/td><td>Luz &quot;QA&quot;/);
-        assert.match(pending, /<td class="number">2<\/td><td>Consumible QA/);
+        assert.doesNotMatch(pending, /Consumible QA/);
       }
     }
     assert.equal(JSON.stringify(model), snapshot);
@@ -85,8 +85,8 @@ test('todos los tipos de PDF rechazan pares propios, inexistentes o que saltan d
     assert.throws(() => report(input, scope), error => error.statusCode === 400);
   }
   const model = report(input, pair('principal', 'complemento'));
-  for (const mode of ['transfer', 'completion', 'unused']) {
-    assert.throws(() => Reporting.renderEquipmentReportHtml({ ...model, transferReportView: mode === 'unused' ? 'unused' : '' }, mode === 'unused' ? 'transfer' : mode), error => error.statusCode === 400);
+  for (const mode of ['transfer', 'completion', 'unused', 'used']) {
+    assert.throws(() => Reporting.renderEquipmentReportHtml({ ...model, transferReportView: ['unused', 'used'].includes(mode) ? mode : '' }, ['unused', 'used'].includes(mode) ? 'transfer' : mode), error => error.statusCode === 400);
   }
 });
 
@@ -94,7 +94,7 @@ function serverFunction(name) {
   const source = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8'), start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, 'm')), end = source.indexOf('\n}', start);
   assert.ok(start >= 0 && end > start); return source.slice(start, end + 2);
 }
-test('el endpoint exporta los tres documentos por separado con snapshot completo y sin movimientos', async t => {
+test('el endpoint exporta los cuatro documentos por separado con snapshot completo y sin movimientos', async t => {
   const h = createHarness(t), input = fixture(), printed = []; h.write('warehouseInventoryPath', input.inventory);
   Object.assign(h.api, Reporting, { os, async generatePdf(markup, target) { printed.push(markup); await fs.promises.writeFile(target, '%PDF-synthetic-pair'); },
     equipmentEventStore: { readEvents: () => ({ events: [], transfers: [], revision: 0 }) } });
@@ -103,15 +103,15 @@ test('el endpoint exporta los tres documentos por separado con snapshot completo
   for (const from of ['principal', 'complemento']) {
     const model = report(input, pair(from)), request = { ...input.payload, selectedTransferIds: input.routes,
       transferEdits: [{ id: input.routes[0], quantity: 3 }], transferReportPair: pair(from), reportSnapshotId: model.draftLogistics.snapshotId, format: 'pdf' };
-    for (const kind of ['transfer', 'completion', 'unused']) {
-      const response = await h.dispatch('POST', '/api/cuadros-equipo/reportes/provisional', { ...request, mode: kind === 'unused' ? 'transfer' : kind, ...(kind === 'unused' ? { transferReportView: 'unused' } : {}) });
+    for (const kind of ['transfer', 'completion', 'unused', 'used']) {
+      const response = await h.dispatch('POST', '/api/cuadros-equipo/reportes/provisional', { ...request, mode: ['unused', 'used'].includes(kind) ? 'transfer' : kind, ...(['unused', 'used'].includes(kind) ? { transferReportView: kind } : {}) });
       assert.equal(response.statusCode, 200, response.body.toString());
       assert.equal(response.headers['Content-Type'], 'application/pdf');
       assert.match(printed.at(-1), new RegExp(`Cliente ${from} · Lugar ${from}`));
       assert.doesNotMatch(printed.at(-1), new RegExp(`Cliente ${from === 'principal' ? 'complemento' : 'principal'} · Lugar`));
     }
   }
-  assert.equal(printed.length, 6);
+  assert.equal(printed.length, 8);
   assert.deepEqual(fs.readFileSync(h.paths.warehouseInventoryPath), before);
   assert.deepEqual(fs.readdirSync(h.dir).sort(), files);
 });

@@ -2,7 +2,7 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const { harness, copy, flush, deferred, response } = require("./helpers/equipment-draft-transfer-harness.cjs");
 
-function fixture({ split = false, partial = false, blocked = false, pendingTravel = false } = {}) {
+function fixture({ split = false, partial = false, blocked = false, pendingTravel = false, alternateDonor = false, consumable = false, unidentified = false } = {}) {
   const refs = Array.from({ length: 10 }, (_, index) => `qa-${index}`);
   const amounts = ids => Object.fromEntries(ids.map(id => [id, 1]));
   const event = (id, day, quantities, extra = {}) => ({ id, name: `Ensayo ${id}`, place: `Sede sintética ${id}`, date: `2026-12-${day}`,
@@ -13,8 +13,11 @@ function fixture({ split = false, partial = false, blocked = false, pendingTrave
   const events = [event("A", "10", amounts(refs.slice(0, 8))), event("B", "11", { [refs[8]]: split ? 2 : 1, [refs[9]]: 1 }),
     event("C", "12", amounts(refs), { setupAt: "2026-12-11T08:00", startAt: "2026-12-12T16:00", ...(partial ? { equipmentDeliveryPlan: [{ warehouseInventoryId: refs[9], quantity: 1, phase: "event" }] } : {}) }),
     event("D", "12", split ? { [refs[8]]: 1 } : { isolated: 1 }), event("E", "11", { alternative: 1 }), event("F", "12", { alternative: 1 })];
-  const stock = { savedAt: "fresh-safe-complement-qa", state: { movements: [], items: [...refs, "isolated", "alternative"].map(id => ({ id,
-    name: `Equipo ${id}`, quantity: id === refs[8] && split ? 2 : 1, itemType: "equipo", ...(blocked && id === refs[8] ? { inventoryBlockReasons: ["pendiente de revisión"] } : {}) })) } };
+  if (alternateDonor) events.find(event => event.id === 'E').sections[0].items = [{ warehouseInventoryId: refs[9], description: `Equipo ${refs[9]}`, quantity: 1 }];
+  if (consumable) events.find(event => event.id === 'C').sections[0].items.push({ warehouseInventoryId: 'consumo', description: 'Insumo sintético', quantity: 3 });
+  if (unidentified) events.find(event => event.id === 'C').sections[0].items.push({ description: 'Equipo sin identificar QA', quantity: 1 });
+  const stock = { savedAt: "fresh-safe-complement-qa", state: { movements: [], items: [...refs, "isolated", "alternative", "consumo"].map(id => ({ id,
+    name: id === "consumo" ? "Insumo sintético" : `Equipo ${id}`, quantity: id === refs[8] && split || id === refs[9] && alternateDonor ? 2 : 1, itemType: id === "consumo" ? "consumible" : "equipo", ...(blocked && id === refs[8] ? { inventoryBlockReasons: ["pendiente de revisión"] } : {}) })) } };
   const estimates = events.flatMap(from => events.filter(to => to !== from).map(to => ({ fromPlace: from.place, toPlace: to.place, travelMinutes: 30, handlingMinutes: 30 })))
     .filter(route => !pendingTravel || route.fromPlace !== 'Sede sintética B' || route.toPlace !== 'Sede sintética C');
   const h = harness({ events, estimates }); h.setStock(stock); return { h, events: copy(events), stock: copy(stock), refs };
@@ -32,7 +35,7 @@ test("recomienda el saldo exacto desde el viernes y un clic más aceptación com
   const { h, events, stock } = fixture(); await h.api.show();
   const primary = card(h); assert.ok(primary);
   assert.match(primary.textContent, /Cubierto: 80% · Pendiente: 20%/);
-  assert.match(primary.textContent, /Equipo para completar/);
+  assert.match(primary.textContent, /Selecciona de qué otro evento/);
   assert.ok(recommended(primary, '20%'));
   assert.match(primary.textContent, /La coincidencia del origen.*no es el porcentaje que completa el destino/);
   const before = copy(request(h));
@@ -111,12 +114,15 @@ test('un cambio de inventario mientras se calcula no deja un 100% obsoleto ni pe
   assert.equal(before.deliveryAuthorizedTransferIds.length, 0);
 });
 
-test('el mismo encabezado muestra principal y mejor complemento aunque falten los minutos del viaje', async () => {
+test('el origen principal se elige arriba y el complemento aparece abajo aunque falten los minutos del viaje', async () => {
   const { h } = fixture({ pendingTravel: true }); await h.api.show();
   const primary = card(h), heading = primary.querySelector('[data-draft-header-completion="C"]'); assert.ok(heading);
-  assert.match(heading.textContent, /80%/); assert.ok(recommended(heading, '20%'));
-  assert.match(heading.textContent, /Propuesta · traslado pendiente de verificar/);
-  assert.match(heading.textContent, /Total previsto: 100%/);
+  assert.match(heading.textContent, /80%/); assert.ok(recommended(primary, '20%'));
+  const additional = primary.querySelector('.equipment-draft-additional');
+  assert.ok(additional.querySelector('[data-draft-complete-destination="C"]'));
+  assert.equal(heading.querySelector('[data-draft-complete-destination="C"]'), null);
+  assert.match(additional.textContent, /Requiere verificar traslado/);
+  assert.match(additional.textContent, /Total al elegirlo: 100%/);
   assert.ok(primary.children.indexOf(heading) < primary.children.findIndex(element => element.className.split(/\s+/).includes('equipment-draft-pair-actions')));
   assert.equal(primary.querySelectorAll('[data-draft-complete-destination="C"]').length, 1);
   assert.equal(selected(h).some(route => route.fromEventId === 'B' && route.toEventId === 'C'), false);
@@ -128,7 +134,7 @@ for (const close of ['cancel', 'close']) test(`cancelar la verificación del com
   await card(h).querySelector('[data-draft-complete-destination="C"]').emit('click'); await flush();
   assert.ok(h.get('[data-draft-verify-accept]')); await h.click(`[data-draft-confirm-${close}]`);
   assert.deepEqual(request(h), before); assert.equal(h.api.selection().deliveryAuthorizedTransferIds.length, 0);
-  assert.match(card(h).querySelector('[data-draft-header-completion="C"]').textContent, /Total previsto: 100%/);
+  assert.match(card(h).querySelector('.equipment-draft-additional').textContent, /Total al elegirlo: 100%/);
 });
 
 test('verificar el viaje desde el encabezado y aceptar conserva otros destinos y completa el saldo', async () => {
@@ -154,4 +160,46 @@ test('un viaje que no llega a tiempo nunca aplica el complemento ni acredita la 
   const heading = card(h).querySelector('[data-draft-header-completion="C"]');
   assert.match(heading.textContent, /Cubierto: 80%/); assert.match(heading.textContent, /Pendiente: 20%/);
   assert.deepEqual(selected(h), before); assert.equal(h.api.selection().deliveryAuthorizedTransferIds.length, 0); assert.equal(h.updates.length, 0);
+});
+
+
+test('el selector inferior permite elegir un origen distinto del recomendado y después completar solo el saldo', async () => {
+  const { h } = fixture({ alternateDonor: true }); await h.api.show();
+  const primary = card(h), selector = primary.querySelector('[data-draft-complement-selector="C"]');
+  assert.equal(primary.querySelector('.equipment-draft-header-completion').querySelector('[data-draft-complete-destination]'), null);
+  assert.ok(selector.querySelector('[data-draft-complement-source="B"]'));
+  assert.ok(selector.querySelector('[data-draft-complement-source="E"]'));
+  await selector.querySelector('[data-draft-complement-source="E"]').emit('click'); await flush();
+  assert.match(h.get('[data-draft-confirm-accept]').parentElement.parentElement.textContent, /Desde Ensayo E/);
+  await h.click('[data-draft-confirm-accept]');
+  assert.match(card(h).textContent, /Cubierto: 90% · Pendiente: 10%/);
+  const remainder = card(h).querySelector('.equipment-draft-additional');
+  assert.equal(remainder.querySelector('[data-draft-complement-source="E"]'), null);
+  assert.match(remainder.querySelector('[data-draft-additional-items]').textContent, /Equipo qa-8/);
+  assert.doesNotMatch(remainder.querySelector('[data-draft-additional-items]').textContent, /Equipo qa-9/);
+  await remainder.querySelector('[data-draft-complement-source="B"]').emit('click'); await flush(); await h.click('[data-draft-confirm-accept]');
+  const completed = card(h); assert.match(completed.querySelector('.equipment-draft-header-completion').textContent, /Equipo al 100%/);
+  assert.equal(completed.querySelector('[data-draft-additional-items]').textContent, '');
+  assert.equal(completed.querySelector('[data-draft-complement-selector]'), null);
+  assert.equal(selected(h).filter(route => route.toEventId === 'C' && route.warehouseInventoryId === 'qa-9').reduce((sum, route) => sum + route.quantity, 0), 1);
+  assert.ok(selected(h).some(route => route.fromEventId === 'E' && route.toEventId === 'C'));
+  assert.ok(selected(h).some(route => route.fromEventId === 'A' && route.toEventId === 'C'));
+});
+
+test('al llegar al 100 por ciento la lista de equipo queda vacía y los consumibles siguen visibles por separado', async () => {
+  const { h } = fixture({ consumable: true }); await h.api.show();
+  await card(h).querySelector('[data-draft-complete-destination="C"]').emit('click'); await flush(); await h.click('[data-draft-confirm-accept]');
+  const completed = card(h); assert.match(completed.querySelector('.equipment-draft-header-completion').textContent, /Equipo al 100%/);
+  assert.equal(completed.querySelector('[data-draft-additional-items]').textContent, '');
+  assert.match(completed.querySelector('.equipment-draft-consumables').textContent, /Consumibles para preparar \/ compra/);
+  assert.match(completed.querySelector('.equipment-draft-consumables').textContent, /3 ×Insumo sintético/);
+  assert.equal(selected(h).some(route => route.warehouseInventoryId === 'consumo'), false);
+});
+
+test('un equipo sin identificar impide prometer el 100 por ciento y conserva el faltante', async () => {
+  const { h } = fixture({ unidentified: true }); await h.api.show();
+  await card(h).querySelector('[data-draft-complete-destination="C"]').emit('click'); await flush(); await h.click('[data-draft-confirm-accept]');
+  const primary = card(h); assert.doesNotMatch(primary.querySelector('.equipment-draft-header-completion').textContent, /Equipo al 100%/);
+  assert.match(primary.querySelector('[data-draft-additional-items]').textContent, /Equipo sin identificar QA/);
+  assert.equal(primary.querySelector('[data-draft-complete-destination]'), null);
 });

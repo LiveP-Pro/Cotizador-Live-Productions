@@ -59,10 +59,14 @@ test("cada tarjeta descarga sus PDF con el borrador global exacto, sin abrir vis
   const h = harness(); await h.planner.openTransfers();
   assert.match(h.get('[data-draft-download="transfer"]').textContent, /PDF de este trasiego/);
   assert.match(h.get('[data-draft-download="completion"]').textContent, /PDF de equipo pendiente/);
-  for (const mode of ["transfer", "completion"]) {
-    await h.click(`[data-draft-download="${mode}"]`);
+  assert.match(h.get('[data-draft-download="used"]').textContent, /PDF de equipo que se usará/);
+  assert.match(h.get('[data-draft-download="unused"]').textContent, /PDF de equipo no utilizado/);
+  for (const kind of ["transfer", "used", "unused", "completion"]) {
+    const mode = ["used", "unused"].includes(kind) ? "transfer" : kind;
+    await h.click(`[data-draft-download="${kind}"]`);
     const request = h.requests.at(-1), calculated = h.requests.at(-2);
     assert.equal(request.body.mode, mode); assert.equal(request.body.format, "pdf");
+    assert.equal(request.body.transferReportView, ["used", "unused"].includes(kind) ? kind : undefined);
     assert.equal(calculated.body.mode, "plan"); assert.equal(request.init.credentials, "same-origin");
     for (const field of ["events", "selectedTransferIds", "transferEdits", "routeEstimates", "splitAuthorizedOrigins"])
       assert.deepEqual(request.body[field], calculated.body[field]);
@@ -71,7 +75,7 @@ test("cada tarjeta descarga sus PDF con el borrador global exacto, sin abrir vis
     assert.equal(request.body.selectedTransferIds.length, 2);
     assert.deepEqual(copy(h.api().selection().selectedTransferIds), []);
   }
-  assert.equal(new Set(h.downloads).size, 2);
+  assert.equal(new Set(h.downloads).size, 4);
   assert.ok(h.downloads.every(name => /\.pdf$/.test(name)));
   assert.deepEqual(h.viewers, []); assert.deepEqual(h.updates, []); h.unchanged();
   assert.match(h.get("[data-draft-status]").textContent, /No se aplicaron cambios/);

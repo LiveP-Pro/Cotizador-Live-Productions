@@ -241,7 +241,7 @@ function headerFixture({ affinityCase = false, readyFull = false } = {}) {
   const preview = Draft.analyze(events, inventory, options), ids = preview.candidates.filter(candidate => candidate.fromEventId === "A" && candidate.toEventId === "destino").map(candidate => candidate.id);
   const plan = Draft.analyze(events, inventory, { ...options, selectedTransferIds: ids,
     routeEstimates: allRoutes.filter(route => !(route.fromPlace === "Lugar B" && route.toPlace === "Lugar destino")) });
-  return { events, inventory, plan };
+  return { events, inventory, plan, options };
 }
 
 test("el encabezado prefiere un complemento de 20% pendiente de traslado sobre otro verificado de 10%, sin acreditarlo", () => {
@@ -315,4 +315,94 @@ test("una propuesta casi completa conserva el pendiente minúsculo en las etique
   assert.equal(header.recommendedComplement.incrementalPercentageLabel, "<0.1%");
   assert.equal(header.proposedTotalPercentageLabel, ">99.9%"); assert.equal(header.proposedPendingPercentageLabel, "<0.1%");
   assert.equal(header.proposedComplete, false); assert.equal(header.status, "safe_proposal_partial");
+});
+
+test("el selector conserva todos los orígenes complementarios válidos, ordenados por aporte, sin acreditar propuestas", () => {
+  const input = headerFixture(), before = copy(input.plan), actual = completion(input.plan, input.events);
+  assert.deepEqual(actual.complementOptions.map(option => [option.fromEventId, option.incrementalPercentage, option.requiresTimeVerification]),
+    [["B", 20, true], ["C", 10, false]]);
+  for (const option of actual.complementOptions) {
+    assert.ok(option.candidateId); assert.match(option.fromLabel, new RegExp(`Evento ${option.fromEventId}`));
+    assert.ok(option.fromDate); assert.ok(option.toDate); assert.ok(option.deliveryNeededAt);
+    assert.equal(option.deliveryPhase, "event"); assert.equal(option.inventoryValidated, true);
+    for (const route of input.plan.selectedTransfers) assert.ok(option.selectedTransferIds.includes(route.id));
+  }
+  assert.equal(actual.coveredPercentage, 80); assert.equal(actual.pendingPercentage, 20);
+  assert.deepEqual(input.plan, before);
+});
+
+test("con aporte igual el selector ordena primero el traslado verificado y no duplica origen, destino y fase", () => {
+  const input = headerFixture({ readyFull: true });
+  input.plan.safeComplementOptions.push(copy(input.plan.safeComplementOptions[0]));
+  input.plan.conditionalComplementOptions.push(copy(input.plan.conditionalComplementOptions[0]));
+  const options = completion(input.plan, input.events).complementOptions;
+  assert.deepEqual(options.map(option => [option.fromEventId, option.incrementalPercentage]), [["C", 20], ["B", 20]]);
+});
+
+test("las opciones vencidas o que quitan selecciones se omiten sin ocultar otros donantes válidos", () => {
+  for (const invalid of ["snapshot", "selection", "inventory", "dropped-route", "candidate"]) {
+    const input = headerFixture(), option = input.plan.conditionalComplementOptions[0];
+    if (invalid === "snapshot") option.baselineSnapshotId = "anterior";
+    if (invalid === "selection") option.baseSelectionSignature = "anterior";
+    if (invalid === "inventory") option.inventoryValidated = false;
+    if (invalid === "dropped-route") option.selectedTransferIds = option.selectedTransferIds.filter(id => id !== input.plan.selectedTransfers[0].id);
+    if (invalid === "candidate") input.plan.candidates = input.plan.candidates.filter(candidate => candidate.id !== option.items[0].transferId);
+    assert.deepEqual(completion(input.plan, input.events).complementOptions.map(entry => entry.fromEventId), ["C"], invalid);
+  }
+});
+
+test("al elegir primero el donante menor, el siguiente propone solamente el saldo y se completa sin duplicar equipo", () => {
+  const input = headerFixture(), originalEvents = copy(input.events), originalInventory = copy(input.inventory);
+  const lesser = completion(input.plan, input.events).complementOptions.find(option => option.fromEventId === "C");
+  const apply = proposal => Draft.analyze(input.events, input.inventory, { ...input.options,
+    selectedTransferIds: proposal.selectedTransferIds, transferEdits: proposal.transferEdits,
+    splitAuthorizedOrigins: proposal.splitAuthorizedOrigins, deliveryAuthorizedTransferIds: proposal.deliveryAuthorizedTransferIds });
+  const partialPlan = apply(lesser), partial = completion(partialPlan, input.events);
+  assert.equal(partial.coveredPercentage, 90); assert.equal(partial.pendingPercentage, 10);
+  const next = partial.complementOptions.find(option => option.fromEventId === "B");
+  assert.ok(next); assert.equal(next.incrementalPercentage, 10); assert.equal(next.projectedCoveredPercentage, 100);
+  assert.deepEqual(next.items.map(item => [item.warehouseInventoryId, item.quantity]), [["ref-8", 1]]);
+  for (const prior of partialPlan.selectedTransfers) assert.ok(next.selectedTransferIds.includes(prior.id));
+  const completePlan = apply(next), view = Presentation.build(completePlan, input.events, { includeAlternatives: true });
+  const card = view.cards.find(card => card.fromEventId === "A" && card.toEventId === "destino");
+  assert.equal(card.destinationCompletion.coveredPercentage, 100); assert.equal(card.destinationCompletion.pendingPercentage, 0);
+  assert.equal(card.headerCompletion.status, "selected_complete"); assert.equal(card.headerCompletion.hasRemainingEquipment, false);
+  assert.deepEqual(card.additionalEquipmentItems, []); assert.deepEqual(card.destinationCompletion.complementOptions, []);
+  assert.deepEqual(card.destinationCompletion.contributions.map(origin => [origin.fromEventId, origin.percentage]), [["A", 80], ["B", 10], ["C", 10]]);
+  assert.deepEqual(input.events, originalEvents); assert.deepEqual(input.inventory, originalInventory);
+});
+
+test("equipo completo vacía únicamente el saldo reutilizable y conserva los consumibles para preparación o compra", () => {
+  const input = fixture(), preview = Draft.analyze(input.events, input.inventory, input.options);
+  const plan = Draft.analyze(input.events, input.inventory, { ...input.options,
+    selectedTransferIds: preview.candidates.filter(candidate => candidate.toEventId === "destino").map(candidate => candidate.id) });
+  plan.rows.push({ id: "consumible", warehouseInventoryId: "cinta", description: "Cinta consumible", itemType: "consumible", eventQuantities: { destino: 3 } });
+  const before = copy(plan), card = Presentation.build(plan, input.events, { includeAlternatives: true }).cards.find(card => card.fromEventId === "A");
+  assert.equal(card.destinationCompletion.coveredPercentage, 100); assert.equal(card.headerCompletion.status, "selected_complete");
+  assert.deepEqual(card.additionalEquipmentItems, []);
+  assert.deepEqual(card.additionalConsumableItems.map(item => [item.warehouseInventoryId, item.quantity]), [["cinta", 3]]);
+  assert.deepEqual(card.additionalItems.map(item => [item.warehouseInventoryId, item.quantity]), [["cinta", 3]], "el contrato anterior de PDF conserva los consumibles");
+  assert.deepEqual(plan, before);
+});
+
+test("equipo sin identificar permanece visible y bloquea el cien por ciento aunque los otros equipos estén cubiertos", () => {
+  const input = fixture(), preview = Draft.analyze(input.events, input.inventory, input.options);
+  const plan = Draft.analyze(input.events, input.inventory, { ...input.options,
+    selectedTransferIds: preview.candidates.filter(candidate => candidate.toEventId === "destino").map(candidate => candidate.id) });
+  plan.rows.push({ id: "sin-id", description: "Equipo sin identificar", itemType: "equipo", pendingIdentification: true, eventQuantities: { destino: 2 } });
+  const card = Presentation.build(plan, input.events, { includeAlternatives: true }).cards.find(card => card.fromEventId === "A");
+  assert.equal(card.headerCompletion.hasRemainingEquipment, true); assert.equal(card.headerCompletion.proposedComplete, false);
+  assert.notEqual(card.headerCompletion.status, "selected_complete"); assert.equal(card.destinationCompletion.coveredPercentage, 66.7);
+  assert.deepEqual(card.additionalEquipmentItems.map(item => [item.description, item.quantity, item.pendingIdentification]), [["Equipo sin identificar", 2, true]]);
+  assert.deepEqual(card.destinationCompletion.complementOptions, []);
+});
+
+test("un equipo que no se envía sigue como sobrante del origen y adicional del destino sin eliminar su cantidad", () => {
+  const { plan, events } = safeFixture();
+  const removed = plan.selectedTransfers.find(transfer => transfer.warehouseInventoryId === "consola");
+  plan.selectedTransfers = plan.selectedTransfers.filter(transfer => transfer.id !== removed.id);
+  const card = Presentation.build(plan, events, { includeAlternatives: true }).cards.find(card => card.fromEventId === "A");
+  assert.equal(card.unusedItems.find(item => item.warehouseInventoryId === "consola").quantity, 2);
+  assert.equal(card.additionalEquipmentItems.find(item => item.warehouseInventoryId === "consola").quantity, 3);
+  assert.equal(card.destinationCompletion.pendingPercentage, 50);
 });

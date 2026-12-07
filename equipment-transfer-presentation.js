@@ -410,11 +410,13 @@
     }
     const destinationCompletions = new Map();
     const acceptedCards = cards.filter(card => card.selected);
-    function complementFor(toEventId, actual, requirements, conditional = false) {
+    function complementsFor(toEventId, actual, requirements, conditional = false, suppliedOptions) {
       const currentCandidates = new Map(list(plan.candidates).map(candidate => [text(candidate.id), candidate]));
       const selectedIds = new Set(selected.filter(route => !route.confirmed && !route.agendaDecision).map(route => text(route.id || route.transferId)).filter(Boolean));
       const pending = new Map(actual.items.map(item => [text(item.warehouseInventoryId), item]));
-      const recommendations = conditional ? plan.conditionalComplementRecommendations : plan.safeComplementRecommendations;
+      const recommendations = suppliedOptions === undefined
+        ? conditional ? plan.conditionalComplementRecommendations : plan.safeComplementRecommendations : suppliedOptions;
+      const validOptions = [];
       for (const supplied of list(recommendations)) {
         const validStatus = conditional ? supplied?.validated === false && supplied.inventoryValidated === true && supplied.requiresTimeVerification === true
           : supplied?.validated === true && supplied.requiresTimeVerification !== true;
@@ -468,17 +470,18 @@
         const incrementalCoverage = Math.max(0, projected.coveredCoverage - actual.coveredCoverage);
         if (!(incrementalCoverage > 1e-12)) continue;
         const incrementalPercentage = Number((projected.coveredPercentage - actual.coveredPercentage).toFixed(1));
-        return { ...supplied, candidateId: sourceCard.id, fromEventId: source, toEventId, deliveryPhase: phase, fromLabel: sourceCard.fromLabel,
+        validOptions.push({ ...supplied, candidateId: sourceCard.id, fromEventId: source, toEventId, deliveryPhase: phase, fromLabel: sourceCard.fromLabel,
           fromDayLabel: sourceCard.fromDayLabel, toLabel: sourceCard.toLabel, toDayLabel: sourceCard.toDayLabel,
+          fromDate: sourceCard.fromDate, toDate: sourceCard.toDate,
           deliveryNeededAt: text(supplied.deliveryNeededAt || sourceCard.deliveryNeededAt), items,
           incrementalCoverage, incrementalPercentage, incrementalPercentageLabel: `${incrementalPercentage}%`,
           coveredPercentageBefore: actual.coveredPercentage, projectedCoveredPercentage: projected.coveredPercentage,
           projectedCoveredPercentageLabel: projected.coveredPercentageLabel,
           pendingPercentageAfter: projected.pendingPercentage, pendingPercentageAfterLabel: projected.pendingPercentageLabel,
           projectedDestinationCompletion: projected, validated: !conditional, inventoryValidated: true,
-          requiresTimeVerification: conditional, applied: false, provisional: true };
+          requiresTimeVerification: conditional, applied: false, provisional: true });
       }
-      return null;
+      return validOptions;
     }
     for (const card of cards) {
       if (!destinationCompletions.has(card.toEventId)) {
@@ -500,13 +503,32 @@
             projectedCoveredPercentageLabel: hypothetical.coveredPercentageLabel, projectedPendingPercentageLabel: hypothetical.pendingPercentageLabel,
             selected: false, provisional: true }] : [];
         });
-        actual.safeComplementRecommendation = complementFor(card.toEventId, actual, requirements);
-        actual.conditionalComplementRecommendation = complementFor(card.toEventId, actual, requirements, true);
+        actual.safeComplementRecommendation = complementsFor(card.toEventId, actual, requirements)[0] || null;
+        actual.conditionalComplementRecommendation = complementsFor(card.toEventId, actual, requirements, true)[0] || null;
+        // Every option is independently simulated against the same accepted
+        // arrivals. Listing another donor does not allocate it or combine
+        // mutually exclusive proposals into invented complete coverage.
+        const options = complementsFor(card.toEventId, actual, requirements, false,
+          Array.isArray(plan.safeComplementOptions) ? plan.safeComplementOptions : plan.safeComplementRecommendations)
+          .concat(complementsFor(card.toEventId, actual, requirements, true,
+            Array.isArray(plan.conditionalComplementOptions) ? plan.conditionalComplementOptions : plan.conditionalComplementRecommendations))
+          .sort((a, b) => b.incrementalCoverage - a.incrementalCoverage
+            || Number(a.requiresTimeVerification) - Number(b.requiresTimeVerification)
+            || a.fromDate.localeCompare(b.fromDate) || a.fromEventId.localeCompare(b.fromEventId));
+        const seenOptions = new Set();
+        actual.complementOptions = options.filter(option => {
+          const key = JSON.stringify([option.fromEventId, option.toEventId, option.deliveryPhase]);
+          if (seenOptions.has(key)) return false;
+          seenOptions.add(key); return true;
+        });
         destinationCompletions.set(card.toEventId, actual);
       }
       card.destinationCompletion = destinationCompletions.get(card.toEventId);
       if (!card.selected) card.projectedDestinationCompletion = destinationCompletion(completionFor(card.toEventId).requirements,
         acceptedCards.filter(route => route.fromEventId !== card.fromEventId).concat(card), { toEventId: card.toEventId, provisional: true });
+      const equipmentCompletion = card.selected ? card.destinationCompletion : card.projectedDestinationCompletion;
+      card.additionalEquipmentItems = equipmentCompletion.items.filter(item => positive(item.quantity)).map(item => ({ ...item, itemType: "equipo" }));
+      card.additionalConsumableItems = completionFor(card.toEventId).items.filter(item => item.itemType === "consumible" && positive(item.quantity));
       const actual = card.destinationCompletion, safe = actual.safeComplementRecommendation, conditional = actual.conditionalComplementRecommendation;
       // The origin's affinity has a different denominator. Only additive
       // quantities covering this destination participate in this headline.

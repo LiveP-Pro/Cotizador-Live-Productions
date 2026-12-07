@@ -38,7 +38,8 @@ test("el PDF separado conserva el saldo exacto editado por destino y distingue p
     assert.match(markup, /domingo 06\/12\/2026/);
     assert.match(rows, new RegExp(`<td class="number">${remaining}<\\/td><td>Consola &lt;prueba&gt;`));
     assert.match(rows, /<td class="number">2<\/td><td>Luminaria sintética/);
-    assert.match(rows, /<td class="number">3<\/td><td>Cinta sintética/);
+    assert.doesNotMatch(rows, /Cinta sintética/);
+    assert.equal(report.details.find(line => line.description === "Cinta sintética").quantity, 3, "los consumibles permanecen en la fuente y el cálculo de compra separado");
     assert.match(rows, /<td class="number">4<\/td><td>Equipo &lt;desconocido&gt; &quot;literal&quot;/);
     assert.match(markup, /no significan automáticamente que deba rentarse/);
     assert.doesNotMatch(markup, /<desconocido>|<prueba>|Adicional si se realiza/);

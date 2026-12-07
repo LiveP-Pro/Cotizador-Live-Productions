@@ -76,10 +76,10 @@ test('una coincidencia sin viaje verificado se identifica como pendiente y no se
 });
 
 
-test('la lista adicional indica Ninguno cuando el trasiego cubre todo el destino',async()=>{
+test('la lista adicional queda vacía y muestra Equipo al 100% cuando el trasiego cubre todo el destino',async()=>{
  const h=setup(),events=h.events();events.find(event=>event.id==='destino').sections[0].items[0].quantity=2;h.setEvents(events);await h.api.show();
  const sections=h.get('[data-draft-recommendation]').querySelectorAll('section');assert.equal(sections.length,3);
- assert.match(sections[2].textContent,/Equipo adicional para completar el evento/);assert.match(sections[2].textContent,/Ninguno/);assert.equal(sections[2].querySelectorAll('li').length,0);assert.equal(h.updates.length,0);
+ assert.match(sections[2].textContent,/Equipo adicional para completar el evento/);assert.equal(sections[2].querySelector('[data-draft-additional-items]').textContent,'');assert.match(h.get('[data-draft-header-completion]').textContent,/Equipo al 100%/);assert.equal(sections[2].querySelectorAll('li').length,0);assert.equal(h.updates.length,0);
 });
 
 
