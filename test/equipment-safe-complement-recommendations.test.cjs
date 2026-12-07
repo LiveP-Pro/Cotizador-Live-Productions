@@ -132,3 +132,83 @@ test("una salida física a otro evento impide prometer ese equipo como complemen
   assert.ok(!rec || rec.items.every(item => item.warehouseInventoryId !== "j"));
   if (rec) { assert.equal(rec.projectedCoveredPercentage, 90); assert.equal(rec.pendingPercentageAfter, 10); }
 });
+
+function pendingTravel(data, optionsOverride = {}) {
+  const base = analyze(data), selectedTransferIds = base.candidates.filter(route => route.fromEventId === "principal" && route.toEventId === "destino").map(route => route.id);
+  const routeEstimates = options(data.events).routeEstimates.filter(route => route.fromPlace !== "Sede mayor-aporte" || route.toPlace !== "Sede destino");
+  return analyze(data, { selectedTransferIds, routeEstimates, ...optionsOverride });
+}
+const conditional = plan => plan.conditionalComplementRecommendations.find(entry => entry.toEventId === "destino");
+
+test("el mayor aporte pendiente de verificar se conserva separado del menor complemento ya verificado", () => {
+  const data = fixture(), before = JSON.stringify(data), plan = pendingTravel(data);
+  const pending = conditional(plan), ready = recommendation(plan);
+  assert.ok(pending); assert.equal(pending.fromEventId, "mayor-aporte"); assert.equal(pending.incrementalPercentage, 20);
+  assert.equal(pending.projectedCoveredPercentage, 100); assert.equal(pending.coveredPercentageBefore, 80);
+  assert.equal(pending.validated, false); assert.equal(pending.inventoryValidated, true); assert.equal(pending.requiresTimeVerification, true);
+  assert.equal(pending.status, "pending-travel"); assert.equal(pending.estimatedRoute.source, "estimate");
+  assert.equal(pending.estimatedRoute.requiresConfirmation, true); assert.match(pending.limitationsReason, /pendiente de verificar/);
+  assert.equal(ready.fromEventId, "mayor-afinidad"); assert.equal(ready.incrementalPercentage, 10);
+  assert.equal(plan.selectedTransfers.length, 8); assert.ok(plan.selectedTransfers.every(route => route.fromEventId === "principal"));
+  assert.ok(plan.eventDeliveryPlans.every(entry => entry.equipmentDeliveryPlan.length === 0));
+  assert.equal(JSON.stringify(data), before);
+});
+
+test("confirmar tiempos convierte el complemento condicional en seguro sin aplicarlo automáticamente", () => {
+  const data = fixture(), pending = pendingTravel(data), before = JSON.stringify(data);
+  const verified = analyze(data, { selectedTransferIds: pending.selectedTransferIds });
+  const ready = recommendation(verified);
+  assert.ok(ready); assert.equal(ready.fromEventId, "mayor-aporte"); assert.equal(ready.incrementalPercentage, 20);
+  assert.equal(ready.validated, true); assert.equal(ready.requiresTimeVerification, false);
+  assert.equal(conditional(verified), undefined); assert.deepEqual(verified.selectedTransferIds, pending.selectedTransferIds);
+  assert.equal(verified.selectedTransfers.some(route => route.deliveryPhase === "event"), false);
+  assert.equal(JSON.stringify(data), before);
+  assert.deepEqual(apply(data, verified, ready).invalidSelections, []);
+});
+
+test("un tiempo confirmado que no permite llegar elimina la propuesta anterior y no reduce renta", () => {
+  const data = fixture(), pending = pendingTravel(data), proposal = conditional(pending);
+  const routeEstimates = options(data.events).routeEstimates.map(route => route.fromPlace === "Sede mayor-aporte" && route.toPlace === "Sede destino"
+    ? { ...route, travelMinutes: 2000 } : route);
+  const impossible = analyze(data, { selectedTransferIds: pending.selectedTransferIds, routeEstimates });
+  assert.equal(conditional(impossible), undefined);
+  assert.ok(!impossible.safeComplementRecommendations.some(entry => entry.toEventId === "destino" && entry.fromEventId === "mayor-aporte"));
+  assert.ok(!impossible.candidates.some(route => route.toEventId === "destino" && route.fromEventId === "mayor-aporte" && route.deliveryPhase === "event"));
+  assert.deepEqual(impossible.selectedTransferIds, pending.selectedTransferIds);
+  assert.ok(impossible.eventDeliveryPlans.every(entry => entry.equipmentDeliveryPlan.length === 0));
+  const stale = analyze(data, { selectedTransferIds: proposal.selectedTransferIds, transferEdits: proposal.transferEdits,
+    deliveryAuthorizedTransferIds: proposal.deliveryAuthorizedTransferIds, routeEstimates });
+  assert.ok(stale.invalidSelections.some(entry => entry.code === "proposal_unavailable"));
+  assert.equal(stale.selectedTransfers.some(route => route.deliveryPhase === "event"), false);
+});
+
+test("la recomendación condicional tampoco promete equipo que físicamente salió a otro evento", () => {
+  const data = fixture();
+  data.events[1].sections[0].items = data.events[1].sections[0].items.filter(item => item.warehouseInventoryId !== "j");
+  data.inventory.state.items.find(item => item.id === "j").quantity = 1;
+  data.events[5].sections[0].items.push({ warehouseInventoryId: "j", description: "j", quantity: 1 });
+  data.events[5].equipmentOutAt = at(18, "06");
+  data.inventory.state.movements.push({ id: "salida-actual-pendiente-viaje", type: "salida", itemId: "j", quantity: 1, sourceEventId: "sexto", dateTime: at(18, "06") });
+  const plan = pendingTravel(data), pending = conditional(plan);
+  assert.ok(!pending || pending.items.every(item => item.warehouseInventoryId !== "j"));
+  if (pending) { assert.equal(pending.projectedCoveredPercentage, 90); assert.equal(pending.pendingPercentageAfter, 10); }
+  assert.equal(plan.selectedTransfers.some(route => route.deliveryPhase === "event"), false);
+});
+
+test("una referencia ocupada no oculta el aporte útil del mismo origen y su saldo sigue pendiente", () => {
+  const data = fixture();
+  data.inventory.state.items.find(item => item.id === "j").quantity = 1;
+  data.events[5].sections[0].items.push({ warehouseInventoryId: "j", description: "j", quantity: 1 });
+  data.events[5].equipmentOutAt = at(18, "06");
+  data.inventory.state.movements.push({ id: "salida-actual-referencia-bloqueada", type: "salida", itemId: "j", quantity: 1, sourceEventId: "sexto", dateTime: at(18, "06") });
+  const before = JSON.stringify(data), plan = pendingTravel(data), pending = conditional(plan);
+  assert.ok(pending); assert.equal(pending.fromEventId, "mayor-aporte");
+  assert.deepEqual(pending.items.map(item => [item.warehouseInventoryId, item.quantity]), [["i", 1]]);
+  assert.equal(pending.incrementalPercentage, 10); assert.equal(pending.projectedCoveredPercentage, 90); assert.equal(pending.pendingPercentageAfter, 10);
+  assert.equal(pending.inventoryValidated, true); assert.equal(pending.validated, false);
+  assert.equal(pending.requiresTimeVerification, true); assert.equal(plan.selectedTransfers.length, 8);
+  assert.ok(plan.selectedTransfers.every(route => route.fromEventId === "principal"));
+  assert.ok(plan.selectedTransferIds.every(id => pending.selectedTransferIds.includes(id)));
+  assert.ok(plan.eventDeliveryPlans.every(entry => entry.equipmentDeliveryPlan.length === 0));
+  assert.equal(JSON.stringify(data), before);
+});

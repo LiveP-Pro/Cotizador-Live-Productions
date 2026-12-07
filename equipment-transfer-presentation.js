@@ -410,17 +410,20 @@
     }
     const destinationCompletions = new Map();
     const acceptedCards = cards.filter(card => card.selected);
-    function safeComplementFor(toEventId, actual, requirements) {
+    function complementFor(toEventId, actual, requirements, conditional = false) {
       const currentCandidates = new Map(list(plan.candidates).map(candidate => [text(candidate.id), candidate]));
       const selectedIds = new Set(selected.filter(route => !route.confirmed && !route.agendaDecision).map(route => text(route.id || route.transferId)).filter(Boolean));
       const pending = new Map(actual.items.map(item => [text(item.warehouseInventoryId), item]));
-      for (const supplied of list(plan.safeComplementRecommendations)) {
-        if (supplied?.validated !== true || supplied.requiresTimeVerification === true || text(supplied.toEventId) !== toEventId
+      const recommendations = conditional ? plan.conditionalComplementRecommendations : plan.safeComplementRecommendations;
+      for (const supplied of list(recommendations)) {
+        const validStatus = conditional ? supplied?.validated === false && supplied.inventoryValidated === true && supplied.requiresTimeVerification === true
+          : supplied?.validated === true && supplied.requiresTimeVerification !== true;
+        if (!validStatus || text(supplied.toEventId) !== toEventId
           || !text(plan.snapshotId) || supplied.baselineSnapshotId !== plan.snapshotId
           || !text(plan.selectionSignature) || supplied.baseSelectionSignature !== plan.selectionSignature) continue;
         const source = text(supplied.fromEventId), phase = text(supplied.deliveryPhase) || "setup";
         const sourceCard = cards.find(card => card.fromEventId === source && card.toEventId === toEventId && (card.deliveryPhase || "setup") === phase);
-        if (!sourceCard || sourceCard.needsVerification) continue;
+        if (!sourceCard || sourceCard.needsVerification && !conditional) continue;
         const fullIds = list(supplied.selectedTransferIds).map(text), fullSet = new Set(fullIds);
         if (fullIds.length !== fullSet.size || [...selectedIds].some(id => !fullSet.has(id))) continue;
         const edits = new Map(list(supplied.transferEdits).map(edit => [text(edit.id), edit]));
@@ -440,7 +443,7 @@
           const quantity = positive(item.quantity), totalQuantity = positive(item.totalQuantity), requirement = pending.get(id);
           const previouslySelected = selected.filter(route => !route.confirmed && text(route.id || route.transferId) === transferId)
             .reduce((sum, route) => sum + positive(route.quantity), 0);
-          if (!candidate || candidate.requiresManualReview || text(candidate.fromEventId) !== source || text(candidate.toEventId) !== toEventId
+          if (!candidate || candidate.requiresManualReview && !conditional || text(candidate.fromEventId) !== source || text(candidate.toEventId) !== toEventId
             || (text(candidate.deliveryPhase) || "setup") !== phase || text(candidate.warehouseInventoryId) !== id || !fullSet.has(transferId)
             || !requirement || requirement.pendingIdentification || requirement.pendingClassification || requirement.preferredPurchase || requirement.procurementChoice
             || !quantity || !totalQuantity || totalQuantity > positive(candidate.maxQuantity ?? candidate.quantity) + 1e-9
@@ -465,14 +468,15 @@
         const incrementalCoverage = Math.max(0, projected.coveredCoverage - actual.coveredCoverage);
         if (!(incrementalCoverage > 1e-12)) continue;
         const incrementalPercentage = Number((projected.coveredPercentage - actual.coveredPercentage).toFixed(1));
-        return { ...supplied, fromEventId: source, toEventId, deliveryPhase: phase, fromLabel: sourceCard.fromLabel,
+        return { ...supplied, candidateId: sourceCard.id, fromEventId: source, toEventId, deliveryPhase: phase, fromLabel: sourceCard.fromLabel,
           fromDayLabel: sourceCard.fromDayLabel, toLabel: sourceCard.toLabel, toDayLabel: sourceCard.toDayLabel,
           deliveryNeededAt: text(supplied.deliveryNeededAt || sourceCard.deliveryNeededAt), items,
           incrementalCoverage, incrementalPercentage, incrementalPercentageLabel: `${incrementalPercentage}%`,
           coveredPercentageBefore: actual.coveredPercentage, projectedCoveredPercentage: projected.coveredPercentage,
           projectedCoveredPercentageLabel: projected.coveredPercentageLabel,
           pendingPercentageAfter: projected.pendingPercentage, pendingPercentageAfterLabel: projected.pendingPercentageLabel,
-          projectedDestinationCompletion: projected, validated: true, applied: false, provisional: true };
+          projectedDestinationCompletion: projected, validated: !conditional, inventoryValidated: true,
+          requiresTimeVerification: conditional, applied: false, provisional: true };
       }
       return null;
     }
@@ -496,12 +500,41 @@
             projectedCoveredPercentageLabel: hypothetical.coveredPercentageLabel, projectedPendingPercentageLabel: hypothetical.pendingPercentageLabel,
             selected: false, provisional: true }] : [];
         });
-        actual.safeComplementRecommendation = safeComplementFor(card.toEventId, actual, requirements);
+        actual.safeComplementRecommendation = complementFor(card.toEventId, actual, requirements);
+        actual.conditionalComplementRecommendation = complementFor(card.toEventId, actual, requirements, true);
         destinationCompletions.set(card.toEventId, actual);
       }
       card.destinationCompletion = destinationCompletions.get(card.toEventId);
       if (!card.selected) card.projectedDestinationCompletion = destinationCompletion(completionFor(card.toEventId).requirements,
         acceptedCards.filter(route => route.fromEventId !== card.fromEventId).concat(card), { toEventId: card.toEventId, provisional: true });
+      const actual = card.destinationCompletion, safe = actual.safeComplementRecommendation, conditional = actual.conditionalComplementRecommendation;
+      // The origin's affinity has a different denominator. Only additive
+      // quantities covering this destination participate in this headline.
+      const recommendedComplement = conditional && (!safe || conditional.incrementalCoverage > safe.incrementalCoverage + 1e-12) ? conditional : safe;
+      const projected = recommendedComplement?.projectedDestinationCompletion || actual;
+      const hasRemainingEquipment = actual.items.some(item => positive(item.quantity));
+      const proposedComplete = actual.applicable && !projected.items.some(item => positive(item.quantity));
+      // Headline rounding must not turn a small physical remainder into a
+      // promise of complete coverage. Keep the legacy numeric percentages
+      // and every quantity intact; qualify only these headline labels.
+      const headlineLabels = completion => completion.applicable && completion.items.some(item => positive(item.quantity)) && completion.pendingPercentage === 0
+        ? { covered: ">99.9%", pending: "<0.1%", hasRoundedRemainder: true }
+        : { covered: completion.coveredPercentageLabel, pending: completion.pendingPercentageLabel, hasRoundedRemainder: false };
+      const currentLabels = headlineLabels(actual), proposedLabels = headlineLabels(projected);
+      const status = !hasRemainingEquipment && actual.applicable ? "selected_complete"
+        : recommendedComplement ? `${recommendedComplement.requiresTimeVerification ? "conditional" : "safe"}_proposal_${proposedComplete ? "complete" : "partial"}` : "needs_review";
+      card.headerCompletion = { applicable: actual.applicable, affinityLabel: card.percentageLabel,
+        acceptedContributions: actual.contributions.map(origin => currentLabels.hasRoundedRemainder && origin.percentage === 100 ? { ...origin, percentageLabel: ">99.9%" } : origin),
+        currentCoveredPercentage: actual.coveredPercentage, currentCoveredPercentageLabel: currentLabels.covered,
+        currentPendingPercentage: actual.pendingPercentage, currentPendingPercentageLabel: currentLabels.pending,
+        recommendedComplement: recommendedComplement ? { ...recommendedComplement,
+          incrementalPercentageLabel: recommendedComplement.incrementalCoverage > 0 && recommendedComplement.incrementalPercentage === 0 ? "<0.1%" : recommendedComplement.incrementalPercentageLabel,
+          projectedCoveredPercentageLabel: proposedLabels.covered, pendingPercentageAfterLabel: proposedLabels.pending } : null,
+        proposedTotalPercentage: projected.coveredPercentage, proposedTotalPercentageLabel: proposedLabels.covered,
+        proposedPendingPercentage: projected.pendingPercentage, proposedPendingPercentageLabel: proposedLabels.pending,
+        status, requiresTimeVerification: Boolean(recommendedComplement?.requiresTimeVerification),
+        requiresDeliveryConfirmation: Boolean(recommendedComplement?.requiresDeliveryConfirmation),
+        hasRemainingEquipment, proposedComplete };
     }
     const pending = omitted || list(plan.invalidSelections).length || list(policy.ambiguousOrigins).length || bundles.some(bundle => bundle.status === "review")
       || list(plan.pending).length || !cards.length && events.length > 1;

@@ -2,7 +2,7 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const { harness, copy, flush, deferred, response } = require("./helpers/equipment-draft-transfer-harness.cjs");
 
-function fixture({ split = false, partial = false, blocked = false } = {}) {
+function fixture({ split = false, partial = false, blocked = false, pendingTravel = false } = {}) {
   const refs = Array.from({ length: 10 }, (_, index) => `qa-${index}`);
   const amounts = ids => Object.fromEntries(ids.map(id => [id, 1]));
   const event = (id, day, quantities, extra = {}) => ({ id, name: `Ensayo ${id}`, place: `Sede sintética ${id}`, date: `2026-12-${day}`,
@@ -15,7 +15,8 @@ function fixture({ split = false, partial = false, blocked = false } = {}) {
     event("D", "12", split ? { [refs[8]]: 1 } : { isolated: 1 }), event("E", "11", { alternative: 1 }), event("F", "12", { alternative: 1 })];
   const stock = { savedAt: "fresh-safe-complement-qa", state: { movements: [], items: [...refs, "isolated", "alternative"].map(id => ({ id,
     name: `Equipo ${id}`, quantity: id === refs[8] && split ? 2 : 1, itemType: "equipo", ...(blocked && id === refs[8] ? { inventoryBlockReasons: ["pendiente de revisión"] } : {}) })) } };
-  const estimates = events.flatMap(from => events.filter(to => to !== from).map(to => ({ fromPlace: from.place, toPlace: to.place, travelMinutes: 30, handlingMinutes: 30 })));
+  const estimates = events.flatMap(from => events.filter(to => to !== from).map(to => ({ fromPlace: from.place, toPlace: to.place, travelMinutes: 30, handlingMinutes: 30 })))
+    .filter(route => !pendingTravel || route.fromPlace !== 'Sede sintética B' || route.toPlace !== 'Sede sintética C');
   const h = harness({ events, estimates }); h.setStock(stock); return { h, events: copy(events), stock: copy(stock), refs };
 }
 function card(h, from = "A", to = "C") { return h.modal().querySelectorAll("[data-draft-recommendation]").find(element => {
@@ -31,7 +32,7 @@ test("recomienda el saldo exacto desde el viernes y un clic más aceptación com
   const { h, events, stock } = fixture(); await h.api.show();
   const primary = card(h); assert.ok(primary);
   assert.match(primary.textContent, /Cubierto: 80% · Pendiente: 20%/);
-  assert.match(primary.textContent, /Origen recomendado para completar este evento/);
+  assert.match(primary.textContent, /Equipo para completar/);
   assert.ok(recommended(primary, '20%'));
   assert.match(primary.textContent, /La coincidencia del origen.*no es el porcentaje que completa el destino/);
   const before = copy(request(h));
@@ -108,4 +109,49 @@ test('un cambio de inventario mientras se calcula no deja un 100% obsoleto ni pe
   assert.deepEqual(Array.from(h.api.selection().selectedTransferIds).sort(), []);
   assert.equal(h.updates.length, 0); assert.equal(h.api.selection().deliveryAuthorizedTransferIds.length, 0);
   assert.equal(before.deliveryAuthorizedTransferIds.length, 0);
+});
+
+test('el mismo encabezado muestra principal y mejor complemento aunque falten los minutos del viaje', async () => {
+  const { h } = fixture({ pendingTravel: true }); await h.api.show();
+  const primary = card(h), heading = primary.querySelector('[data-draft-header-completion="C"]'); assert.ok(heading);
+  assert.match(heading.textContent, /80%/); assert.ok(recommended(heading, '20%'));
+  assert.match(heading.textContent, /Propuesta · traslado pendiente de verificar/);
+  assert.match(heading.textContent, /Total previsto: 100%/);
+  assert.ok(primary.children.indexOf(heading) < primary.children.findIndex(element => element.className.split(/\s+/).includes('equipment-draft-pair-actions')));
+  assert.equal(primary.querySelectorAll('[data-draft-complete-destination="C"]').length, 1);
+  assert.equal(selected(h).some(route => route.fromEventId === 'B' && route.toEventId === 'C'), false);
+  assert.match(primary.textContent, /Cubierto: 80% · Pendiente: 20%/);
+});
+
+for (const close of ['cancel', 'close']) test(`cancelar la verificación del complemento mediante ${close} conserva el plan`, async () => {
+  const { h } = fixture({ pendingTravel: true }); await h.api.show(); const before = copy(request(h));
+  await card(h).querySelector('[data-draft-complete-destination="C"]').emit('click'); await flush();
+  assert.ok(h.get('[data-draft-verify-accept]')); await h.click(`[data-draft-confirm-${close}]`);
+  assert.deepEqual(request(h), before); assert.equal(h.api.selection().deliveryAuthorizedTransferIds.length, 0);
+  assert.match(card(h).querySelector('[data-draft-header-completion="C"]').textContent, /Total previsto: 100%/);
+});
+
+test('verificar el viaje desde el encabezado y aceptar conserva otros destinos y completa el saldo', async () => {
+  const { h, events, stock } = fixture({ pendingTravel: true, split: true }); await h.api.show(); const before = selected(h);
+  assert.ok(before.some(route => route.fromEventId === 'B' && route.toEventId === 'D'));
+  await card(h).querySelector('[data-draft-complete-destination="C"]').emit('click'); await flush();
+  h.get('[data-draft-verify-travel="0"]').value = '30'; h.get('[data-draft-verify-handling="0"]').value = '30';
+  await h.click('[data-draft-verify-accept]'); assert.ok(h.get('[data-draft-confirm-accept]'));
+  assert.match(h.get('[data-draft-confirm-accept]').parentElement.parentElement.textContent, /Agregar complemento al trasiego/);
+  assert.equal(selected(h).some(route => route.fromEventId === 'B' && route.toEventId === 'C'), false);
+  await h.click('[data-draft-confirm-accept]');
+  assert.match(card(h).querySelector('[data-draft-header-completion="C"]').textContent, /Cubierto: 100%/);
+  for (const route of before) assert.equal(selected(h).find(entry => entry.id === route.id)?.quantity, route.quantity);
+  assert.deepEqual(h.events(), events); assert.deepEqual(h.stock(), stock); assert.equal(h.updates.length, 0);
+});
+
+test('un viaje que no llega a tiempo nunca aplica el complemento ni acredita la propuesta del encabezado', async () => {
+  const { h } = fixture({ pendingTravel: true }); await h.api.show(); const before = selected(h);
+  await card(h).querySelector('[data-draft-complete-destination="C"]').emit('click'); await flush();
+  h.get('[data-draft-verify-travel="0"]').value = '6000'; h.get('[data-draft-verify-handling="0"]').value = '30';
+  await h.click('[data-draft-verify-accept]');
+  assert.equal(h.get('[data-draft-confirm-accept]'), null);
+  const heading = card(h).querySelector('[data-draft-header-completion="C"]');
+  assert.match(heading.textContent, /Cubierto: 80%/); assert.match(heading.textContent, /Pendiente: 20%/);
+  assert.deepEqual(selected(h), before); assert.equal(h.api.selection().deliveryAuthorizedTransferIds.length, 0); assert.equal(h.updates.length, 0);
 });

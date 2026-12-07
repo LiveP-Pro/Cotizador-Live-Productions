@@ -396,6 +396,7 @@
 
       const selectionSignature = `draft-selection-${fingerprint(selected.map(route => ({ id: route.id, quantity: route.quantity, note: route.note || "" })).sort((a, b) => a.id.localeCompare(b.id)))}`;
       const safeComplementRecommendations = [];
+      const conditionalComplementRecommendations = [];
       // Suggestions preserve the accepted plan. They use only its exact
       // destination gaps and the origin's remaining owned custody; a higher
       // source-affinity score cannot replace another accepted destination.
@@ -411,7 +412,7 @@
           if (!accepted.some(route => route.toEventId === candidate.toEventId)) continue;
           const row = rows.find(row => row.id === candidate.rowId);
           if (!row || row.itemType === "consumible" || row.pendingIdentification || row.pendingClassification || row.procurementChoice || row.preferredPurchase
-            || row.hardBlocked || row.planning?.optimal === false || candidate.requiresManualReview) continue;
+            || row.hardBlocked || row.planning?.optimal === false) continue;
           // A newly authorized later arrival can release this exact reference
           // from an earlier setup. Do not mistake the baseline's arbitrary
           // future own/rental assignment for physical dispatch evidence. The
@@ -426,20 +427,43 @@
           if (!groups.has(key)) groups.set(key, []);
           groups.get(key).push({ candidate, quantity, totalQuantity: currentQuantity + quantity });
         }
-        const best = new Map();
-        for (const additions of groups.values()) {
+        const best = new Map(), conditionalBest = new Map();
+        for (const groupedAdditions of groups.values()) {
+          let additions = [...groupedAdditions];
           const first = additions[0].candidate, to = originalEvents.find(event => event.id === first.toEventId);
-          const next = new Map(selected.map(route => [route.id, { ...route }]));
-          for (const addition of additions) next.set(addition.candidate.id, { ...addition.candidate, quantity: addition.totalQuantity,
-            ...(addition.candidate.deliveryPhase === "event" ? { requiresDeliveryConfirmation: false, deliveryConfirmed: true } : {}) });
-          const selection = [...next.values()];
-          let verified;
-          try { verified = engine.calculateAvailability(deliveryEventsForSelection(selection), inventory, { ...calculationOptions, transfers: [...actualTransfers, ...selection.map(routeTransfer)] }); }
-          catch (_) { continue; }
-          const affected = new Set(additions.map(entry => entry.candidate.warehouseInventoryId));
-          if (list(verified.invalidTransfers).length || verified.rows.some(row => affected.has(row.warehouseInventoryId)
-            && (row.planning?.physicalConflict || row.planning?.mandatoryShortage > 1e-9 || row.planning?.optimal === false
-              || row.planning.rentalPotential > (scenario.rows.find(current => current.id === row.id)?.planning?.rentalPotential ?? Infinity) + 1e-9))) continue;
+          let verified, selection = [], physicallyValidated = false;
+          // References are independent physical ledgers. A blocked reference
+          // must remain pending, but must not hide another useful reference
+          // from the same truck. Each failed pass removes at least one new
+          // reference and revalidates every existing route without changing it.
+          for (let pass = 0; additions.length && pass <= groupedAdditions.length; pass += 1) {
+            const next = new Map(selected.map(route => [route.id, { ...route }]));
+            for (const addition of additions) next.set(addition.candidate.id, { ...addition.candidate, quantity: addition.totalQuantity,
+              ...(addition.candidate.deliveryPhase === "event" ? { requiresDeliveryConfirmation: false, deliveryConfirmed: true } : {}) });
+            selection = [...next.values()];
+            try { verified = engine.calculateAvailability(deliveryEventsForSelection(selection), inventory, { ...calculationOptions, transfers: [...actualTransfers, ...selection.map(routeTransfer)] }); }
+            catch (_) { break; }
+            const affected = new Set(additions.map(entry => entry.candidate.warehouseInventoryId)), blocked = new Set();
+            let unmappedFailure = false;
+            for (const failure of list(verified.invalidTransfers)) {
+              const proposed = selection.find(route => route.id === failure.id);
+              if (proposed) blocked.add(proposed.warehouseInventoryId);
+              else {
+                const actual = actualTransfers.find(route => route.id === failure.id);
+                if (actual) for (const item of list(actual.items)) blocked.add(item.warehouseInventoryId);
+                else unmappedFailure = true;
+              }
+            }
+            for (const row of verified.rows) if (affected.has(row.warehouseInventoryId)
+              && (row.planning?.physicalConflict || row.planning?.mandatoryShortage > 1e-9 || row.planning?.optimal === false
+                || row.planning.rentalPotential > (scenario.rows.find(current => current.id === row.id)?.planning?.rentalPotential ?? Infinity) + 1e-9)) blocked.add(row.warehouseInventoryId);
+            if (unmappedFailure) break;
+            if (!blocked.size) { physicallyValidated = true; break; }
+            const reduced = additions.filter(entry => !blocked.has(entry.candidate.warehouseInventoryId));
+            if (reduced.length === additions.length) break;
+            additions = reduced;
+          }
+          if (!physicallyValidated) continue;
           const requirements = rows.filter(row => row.itemType !== "consumible" && Number(row.eventQuantities?.[first.toEventId]) > 0);
           const count = requirements.length;
           if (!count) continue;
@@ -461,6 +485,7 @@
           for (const addition of additions) proposedEdits.set(addition.candidate.id, { id: addition.candidate.id, quantity: addition.totalQuantity,
             note: selectedById.get(addition.candidate.id)?.note || transferEdits.get(addition.candidate.id)?.note || "" });
           const round = coverage => Math.round(Math.max(0, Math.min(1, coverage)) * 1000) / 10;
+          const requiresTimeVerification = additions.some(entry => entry.candidate.requiresManualReview);
           const recommendation = { fromEventId: first.fromEventId, toEventId: first.toEventId,
             fromLabel: originalEvents.find(event => event.id === first.fromEventId)?.name || first.fromEventId,
             toLabel: to?.name || first.toEventId, deliveryPhase: first.deliveryPhase || "setup", deliveryNeededAt: first.deliveryNeededAt || first.setupAt,
@@ -474,18 +499,25 @@
             deliveryAuthorizedTransferIds: [...new Set([...deliveryAuthorizedTransferIds.filter(id => selectedById.has(id)),
               ...additions.filter(entry => entry.candidate.deliveryPhase === "event").map(entry => entry.candidate.id)])],
             requiresDeliveryConfirmation: additions.some(entry => entry.candidate.deliveryPhase === "event" && entry.totalQuantity > (entry.candidate.authorizedQuantity || 0)),
-            requiresTimeVerification: false, validated: true, baseSelectionSignature: selectionSignature, baselineSnapshotId: snapshotId,
+            requiresTimeVerification, validated: !requiresTimeVerification, inventoryValidated: true,
+            ...(requiresTimeVerification ? { status: "pending-travel",
+              limitationsReason: "El tiempo de transporte y preparación está pendiente de verificar. La cobertura usa la estimación actual; no autoriza un trasiego ni reduce renta hasta verificar el traslado y aceptar la entrega.",
+              estimatedRoute: { fromPlace: first.fromPlace, toPlace: first.toPlace, travelMinutes: first.travelMinutes,
+                handlingMinutes: first.handlingMinutes, arrivalAt: first.arrivalAt || "", source: "estimate", requiresConfirmation: true } } : {}),
+            baseSelectionSignature: selectionSignature, baselineSnapshotId: snapshotId,
             productionMutations: 0 };
-          const previous = best.get(first.toEventId);
+          const destinationBest = requiresTimeVerification ? conditionalBest : best;
+          const previous = destinationBest.get(first.toEventId);
           if (!previous || recommendation.incrementalCoverage > previous.incrementalCoverage + 1e-9
             || Math.abs(recommendation.incrementalCoverage - previous.incrementalCoverage) <= 1e-9
-              && recommendation.requiredSplitAuthorizations.length < previous.requiredSplitAuthorizations.length) best.set(first.toEventId, recommendation);
+              && recommendation.requiredSplitAuthorizations.length < previous.requiredSplitAuthorizations.length) destinationBest.set(first.toEventId, recommendation);
         }
         safeComplementRecommendations.push(...best.values());
+        conditionalComplementRecommendations.push(...conditionalBest.values());
       }
 
       return { events: originalEvents, rows, candidates, selectedTransfers: selected.map((candidate) => ({ ...candidate, selected: true, transfer: routeTransfer(candidate) })),
-        safeComplementRecommendations, selectionSignature,
+        safeComplementRecommendations, conditionalComplementRecommendations, selectionSignature,
         eventDeliveryPlans: deliveryEventsForSelection().map(event => ({ eventId: event.id, equipmentDeliveryPlan: copy(list(event.equipmentDeliveryPlan)) })),
         deliveryAuthorizedTransferIds: selected.filter(candidate => candidate.deliveryPhase === "event" && deliveryAuthorizations.has(candidate.id)).map(candidate => candidate.id),
         releasedDeliveryTransferIds,
