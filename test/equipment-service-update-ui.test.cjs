@@ -10,7 +10,7 @@ function preview() {
 }
 const selections = () => preview().services.map(service => ({ name: service.name, category: "actual", newCategory: "" }));
 
-test("la revisión exige una de las tres acciones explícitas y el payload conserva solamente esa decisión", () => {
+test("la revisión de catálogo exige una acción permanente explícita y el payload conserva solamente esa decisión", () => {
   const p = preview(), original = JSON.stringify(p);
   assert.throws(() => ui.createPayload(p, selections(), groups, "base"), /Elija qué desea hacer/);
   for (const mode of ["replace_all", "replace_selected", "add_new"]) {
@@ -47,7 +47,7 @@ test("una coincidencia ambigua permanece bloqueada y cambiar de acción no la gu
 test("sin metadatos de correspondencia no se inventan destinos ni una decisión de actualización", () => {
   const p = preview(); delete p.existingTargets;
   const html = ui.renderPreview(p, selections(), groups);
-  assert.equal((html.match(/type="radio"/g) || []).length, 3); assert.doesNotMatch(html, /checked/);
+  assert.equal((html.match(/type="radio"/g) || []).length, 4); assert.doesNotMatch(html, /checked/);
   assert.ok(ui.draftFor(p).every(selection => !selection.targetId));
   assert.equal(ui.createPayload(p, selections(), groups, "base", { mode: "replace_selected" }).mode, "replace_selected");
 });

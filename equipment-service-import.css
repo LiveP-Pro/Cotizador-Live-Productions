@@ -341,7 +341,7 @@
 
 .equipment-service-import-modes {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   padding: 16px;
   margin: 0 0 18px;
@@ -366,5 +366,6 @@
 .equipment-service-import-target small { font-weight: 400; line-height: 1.5; color: #475569; }
 .equipment-service-import-confirm-dialog { width: min(1100px, calc(100vw - 36px)); }
 #equipmentServiceImportConfirmAcceptButton { background: #15364a; color: #fff; }
+@media (min-width: 801px) and (max-width: 1100px) { .equipment-service-import-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 800px) { .equipment-service-import-modes { grid-template-columns: 1fr; } }
 @media (max-width: 600px) { .equipment-service-import-confirm-dialog { width: calc(100vw - 16px); } .equipment-service-import-modes, .equipment-service-import-diagnosis { padding: 12px; } }

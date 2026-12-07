@@ -7713,6 +7713,58 @@ async function savePersonalizedEquipmentEvent(event) {
   }
 }
 
+function importEquipmentServicesForOnce(payload) {
+  if (payload?.verification?.complete !== true || !Array.isArray(payload.services) || !payload.services.length) {
+    throw new Error("No se pudieron verificar todos los cuadros del archivo. Vuelva a revisar la importación.");
+  }
+  if (typeof window.liveEquipmentPlanner?.importEvents !== "function") {
+    throw new Error("No está disponible la conexión con los borradores. Vuelva a abrir Requerimiento de Equipo.");
+  }
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const source = clone(payload.source || {});
+  const sourceCells = clone(payload.sourceCells || []);
+  const documentLines = clone(payload.documentLines || []);
+  const events = payload.services.map((service, serviceIndex) => {
+    const prefix = `service-once-${serviceIndex + 1}`;
+    const originalSections = [...(service.mainSections || []), ...(service.extras || [])];
+    const sections = originalSections.map((section, sectionIndex) => {
+      const id = `${prefix}-section-${sectionIndex + 1}`;
+      const rows = clone(section.rows || []).map(row => ({ ...row,
+        ...(row.type === "item" && Number.isInteger(row.itemIndex) ? { sourceItemIndex: row.itemIndex } : {}) }));
+      const items = (section.items || []).map((raw, itemIndex) => {
+        const item = normalizeEquipmentItem(raw);
+        const row = rows.find(entry => entry.type === "item" && (entry.sourceItemIndex ?? entry.itemIndex) === itemIndex);
+        return { ...item, id: `${id}-item-${itemIndex + 1}`, sourceItemIndex: itemIndex,
+          ...(Array.isArray(row?.notes) && !Array.isArray(item.notes) ? { notes: clone(row.notes) } : {}),
+          ...(Array.isArray(row?.cells) && !Array.isArray(item.sourceCells) ? { sourceCells: clone(row.cells) } : {}) };
+      });
+      return { ...clone(section), id, documentSection: true, rows, items,
+        importSource: { ...clone(section.importSource || {}), authoritative: true, oneTime: true } };
+    });
+    const notes = Array.isArray(service.notes) ? clone(service.notes) : service.notes === undefined || service.notes === null || service.notes === "" ? [] : [clone(service.notes)];
+    const noteDescriptions = notes.map(note => typeof note === "object" && note !== null ? String(note.text ?? note.description ?? JSON.stringify(note)) : String(note));
+    if (notes.length) sections.push({ id: `${prefix}-notes`, title: "Observaciones del cuadro", items: [], notes: noteDescriptions,
+      rows: noteDescriptions.map(description => ({ type: "note", description })),
+      documentSection: true, importSource: { authoritative: true, oneTime: true } });
+    if (!sections.some(section => section.items.length)) throw new Error(`Cuadro ${serviceIndex + 1}: agregue al menos una línea de equipo. La cantidad 0 es válida.`);
+    const refs = new Set([...(service.sourceRefs || []), ...sections.flatMap(section => (section.rows || []).flatMap(row => row.sourceRefs || (row.cells || []).map(cell => cell.ref)))].filter(Boolean));
+    const ownCells = sourceCells.filter(cell => refs.has(cell.ref));
+    const serviceCells = ownCells.length ? ownCells : clone(service.sourceCells || sections.flatMap(section => (section.rows || []).flatMap(row => row.cells || [])));
+    const name = String(service.name || `Cuadro ${serviceIndex + 1}`).trim();
+    return { name, type: name, place: "", date: "", setupAt: "", startAt: "", endAt: "", teardownAt: "", equipmentInAt: "",
+      status: "draft", pendingLogistics: true, snapshotLocked: true, serviceIds: [], serviceId: "", serviceName: name,
+      documentServiceName: name, sections, documentSections: cloneEquipmentSnapshotSections(sections), sourceCells: clone(serviceCells),
+      sourceImport: { ...source, sheet: String(service.sourceSheet || "Archivo"), block: serviceIndex + 1,
+        sourceBlockKey: prefix, sourceServiceName: String(service.sourceName || service.name || ""), usage: "once",
+        sourceCells: clone(serviceCells), fileSourceCells: sourceCells, documentLines,
+        ...(notes.length ? { sourceServiceNotes: notes } : {}),
+        verification: clone(payload.verification) } };
+  });
+  const result = window.liveEquipmentPlanner.importEvents(events);
+  switchEquipmentWindow("summary");
+  return result;
+}
+
 async function cancelEquipmentSharedEvent(eventId) {
   const event = equipmentState.events.find(item => item.id === eventId);
   if (!event || equipmentSharedWorkspace.saving) return false;
@@ -8136,6 +8188,7 @@ function initEquipmentModule() {
     groups: () => equipmentServiceGroups.map((group) => ({ id: equipmentCatalogGroupId(group), label: group.label })),
     baseVersion: () => equipmentCatalogBaseVersion,
     beforeOpen: () => loadEquipmentCatalogOverrides(true),
+    onUseOnce: payload => importEquipmentServicesForOnce(payload),
     onSaved: (payload) => {
       applyEquipmentCatalogOverrides(payload);
       populateNativeEquipmentServiceSelect();
