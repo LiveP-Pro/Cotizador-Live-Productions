@@ -41,7 +41,7 @@ test("otro lote conserva la elección anterior y muestra el nuevo destino con ma
   await h.api.show();
   assert.equal(h.get("[data-draft-totals]").textContent, "Tienes 5 eventos · 3 trasiegos disponibles · 1 seleccionado");
   assert.equal(cards(h).length, 3);
-  assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /nuevo-completo/.test(card.textContent) && /100% de coincidencia/.test(card.textContent)));
+  assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /nuevo-completo/.test(card.textContent) && /Coincidencia del origen: 100%/.test(card.textContent)));
   assert.ok(cards(h).some(card => /nuevo-parcial/.test(card.textContent) && !card.querySelector('[data-draft-pair]').checked), "la alternativa del 50% permanece disponible sin darle crédito de inventario");
   assert.deepEqual(copy(h.api.selection()), firstSelection, "mostrar otra propuesta no la compromete ni le da crédito de inventario");
   const proposal = h.planFor(h.calls.at(-1));
@@ -160,7 +160,7 @@ test("recuperar el montaje de un destino antes inelegible reabre la recomendaci�
   h.setEvents(recovered);
   assert.deepEqual(copy(h.api.requestOptions().reviewedOriginEventIds), [], "la decisión anterior no oculta el destino que acaba de recuperar su montaje");
   await h.api.show();
-  assert.ok(cards(h).some(card => /nuevo-completo/.test(card.textContent) && /100% de coincidencia/.test(card.textContent)));
+  assert.ok(cards(h).some(card => /nuevo-completo/.test(card.textContent) && /Coincidencia del origen: 100%/.test(card.textContent)));
   assert.ok(cards(h).some(card => /nuevo-parcial/.test(card.textContent) && !card.querySelector('[data-draft-pair]').checked));
   assert.deepEqual(copy(h.api.selection().selectedTransferIds), [], "reabrir la recomendación no la aplica ni acredita renta por sí solo");
 });
@@ -194,7 +194,7 @@ test("un destino nuevo con el mismo equipo vuelve a comparar el origen descartad
   h.setEvents([...h.events(), input.events[3]]);
   assert.deepEqual(copy(h.api.requestOptions().reviewedOriginEventIds), [], "el origen debe reconsiderar el destino que no existía al descartarlo");
   await h.api.show();
-  assert.ok(cards(h).some(card => /nuevo-completo/.test(card.textContent) && /100% de coincidencia/.test(card.textContent)));
+  assert.ok(cards(h).some(card => /nuevo-completo/.test(card.textContent) && /Coincidencia del origen: 100%/.test(card.textContent)));
   assert.ok(cards(h).some(card => /nuevo-parcial/.test(card.textContent) && !card.querySelector('[data-draft-pair]').checked));
   assert.deepEqual(copy(h.api.selection().selectedTransferIds), []);
 });

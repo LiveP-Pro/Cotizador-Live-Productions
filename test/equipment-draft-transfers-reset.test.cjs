@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { harness, fixtureEvents, copy, response, deferred, flush } = require('./helpers/equipment-draft-transfer-harness.cjs');
 
-const emptySelection = { selectedTransferIds: [], transferEdits: [], routeEstimates: [], splitAuthorizedOrigins: [] };
+const emptySelection = { selectedTransferIds: [], transferEdits: [], routeEstimates: [], splitAuthorizedOrigins: [], deliveryAuthorizedTransferIds: [] };
 function newPlanEvents() {
   return fixtureEvents().map((event, index) => ({ ...event, id: `fresh-${index}`, name: `Nuevo archivo sintético ${index}` }));
 }

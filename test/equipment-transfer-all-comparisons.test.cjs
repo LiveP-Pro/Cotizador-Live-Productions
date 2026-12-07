@@ -31,7 +31,11 @@ const quantities = rows => Object.fromEntries(rows.map(row => [row.warehouseInve
 test("seis eventos comparan todos los pares del día siguiente, incluyendo montaje previo y sin saltar días", () => {
   const input = fixture(), original = copy(input), plan = analyze(input), before = copy(plan), view = editor(plan);
   assert.equal(view.eventCount, 6);
-  assert.deepEqual(view.cards.map(key).sort(), ["A->C", "A->D", "A->F", "B->C", "B->D", "B->F", "C->E", "D->E"]);
+  assert.deepEqual(view.cards.map(key).sort(), ["A->C", "A->D", "A->F", "B->C", "B->D", "B->F", "C->E", "C->F", "D->E", "D->F"]);
+  const late = plan.candidates.filter(candidate => candidate.deliveryPhase === "event");
+  assert.deepEqual([...new Set(late.map(key))].sort(), ["C->F", "D->F"]);
+  assert.ok(late.every(candidate => candidate.requiresDeliveryConfirmation && candidate.dayDifference === 1 && candidate.deliveryNeededAt === "2026-11-28T12:00"));
+  assert.ok(!plan.rows.flatMap(row => row.planning.routes).some(route => route.deliveryPhase === "event"), "la entrega sin autorización no da crédito de inventario ni reduce renta");
   assert.ok(view.cards.find(card => key(card) === "A->C").recommended);
   assert.ok(view.cards.find(card => key(card) === "B->D").recommended);
   assert.equal(view.cards.find(card => key(card) === "A->D").status, "alternative");
@@ -56,7 +60,7 @@ test("elecciones simultáneas y cadena diaria conservan todas las otras opciones
   const selectedTransferIds = preview.candidates.filter(route => ["A->C", "B->D", "C->E"].includes(key(route))).map(route => route.id);
   const plan = analyze(input, { selectedTransferIds }), original = copy(plan), view = editor(plan);
   assert.equal(plan.invalidSelections.length, 0);
-  assert.equal(view.cards.length, 8);
+  assert.equal(view.cards.length, 10);
   assert.deepEqual(view.cards.filter(card => card.selected).map(key).sort(), ["A->C", "B->D", "C->E"]);
   assert.ok(view.cards.find(card => key(card) === "A->D"), "la elección no oculta otros destinos del mismo origen");
   assert.deepEqual(quantities(view.cards.find(card => key(card) === "C->E").additionalItems), { c: 2 }, "otra alternativa no seleccionada no reduce el pendiente");
@@ -77,7 +81,7 @@ test("empates permanecen como alternativas seleccionables sin inventar un ganado
 
 test("sin viaje confirmado se ven todas las propuestas y requieren revisión antes de seleccionarse", () => {
   const input = fixture(), plan = analyze(input, { routeEstimates: [] }), before = copy(plan), view = editor(plan);
-  assert.equal(view.cards.length, 8);
+  assert.equal(view.cards.length, 10);
   assert.ok(view.cards.every(card => card.status === "verify" && card.needsVerification));
   assert.ok(view.cards.find(card => key(card) === "A->C").recommended);
   assert.equal(plan.selectedTransfers.length, 0); assert.deepEqual(copy(plan), before);

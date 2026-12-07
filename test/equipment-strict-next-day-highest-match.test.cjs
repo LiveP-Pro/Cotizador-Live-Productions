@@ -41,7 +41,8 @@ test("el 100% gana al 10% aunque el viaje menor y el inventario limitado igualen
   const report = Reporting.createEquipmentPlanningReportModel({ events, routeEstimates: options(events).routeEstimates }, stock, { now });
   const html = Reporting.renderEquipmentPlanningReportHtml(report, "transfer");
   assert.equal((html.match(/class="transfer-card"/g) || []).length, 1);
-  assert.match(html, /100%/); assert.doesNotMatch(html, /10%|Evento minimo10/);
+  assert.match(html, /Coincidencia del origen: <strong>100%/); assert.doesNotMatch(html, /Evento minimo10/);
+  assert.match(html, /cobertura 10%; pendiente 90%/, "la cobertura parcial del destino es independiente de la afinidad del origen");
   assert.deepEqual({ events, stock }, before);
 });
 

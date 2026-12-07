@@ -27,7 +27,7 @@ function fixture(stockQuantity = 3) {
 const build = (events, inventory, extra = {}) => {
   const routeEstimates = extra.routeEstimates || events.flatMap((event, index) => events.slice(index + 1).map(destination => ({ fromPlace: event.place, toPlace: destination.place, travelMinutes: 60, handlingMinutes: 120 })));
   const preview = reporting.createEquipmentReportModel({ events, ...extra, routeEstimates }, inventory);
-  const selectedTransferIds = preview.draftLogistics.candidates.filter(candidate => candidate.status === "ready").map(candidate => candidate.id);
+  const selectedTransferIds = preview.draftLogistics.candidates.filter(candidate => candidate.status === "ready" && !candidate.requiresDeliveryConfirmation).map(candidate => candidate.id);
   return reporting.createEquipmentPlanningReportModel({ events, ...extra, routeEstimates, selectedTransferIds }, inventory);
 };
 const audioRow = model => model.scenarioRows.find(row => row.warehouseInventoryId === "scenario-audio");
@@ -208,7 +208,7 @@ test("vistas de un clic comparan escenarios y mantienen detalles cerrados con te
   const transfer = reporting.renderEquipmentPlanningReportHtml(model, "transfer");
   assert.match(transfer, /Lugar scenario-origin/); assert.match(transfer, /Lugar scenario-destination/);
   assert.match(transfer, /miércoles 25\/11\/2026/); assert.match(transfer, /jueves 26\/11\/2026/);
-  assert.match(transfer, /Coincidencia de equipo/);
+  assert.match(transfer, /Coincidencia del origen/);
   assert.match(transfer, /&lt;img/); assert.ok(!transfer.includes("<img src=x"));
 });
 

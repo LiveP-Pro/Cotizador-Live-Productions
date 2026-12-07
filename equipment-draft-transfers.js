@@ -22,12 +22,36 @@
     const parts = Object.fromEntries(new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Guatemala',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(date).map(p=>[p.type,p.value]));
     return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
   }
-  function eventPatches(events) {
-    return events.map(event => ({id:event.id,place:event.place,mapUrl:event.mapUrl||'',date:localTime(event.startAt).slice(0,10)||event.date||'',setupApplies:event.setupApplies!==false,setupAt:event.setupAt || '',startAt:event.startAt || '',endAt:event.endAt || '',teardownAt:event.teardownAt || '',equipmentInAt:event.equipmentInAt || '',...(list(event.planEquipmentChanges).length?{sections:copy(event.sections),planEquipmentChanges:copy(event.planEquipmentChanges)}:{})}));
+  function eventPatches(events, deliveryPlans=[]) {
+    const plans=new Map(list(deliveryPlans).map(entry=>[entry.eventId,entry.equipmentDeliveryPlan]));
+    return events.map(event => ({id:event.id,place:event.place,mapUrl:event.mapUrl||'',date:localTime(event.startAt).slice(0,10)||event.date||'',setupApplies:event.setupApplies!==false,setupAt:event.setupAt || '',startAt:event.startAt || '',endAt:event.endAt || '',teardownAt:event.teardownAt || '',equipmentInAt:event.equipmentInAt || '',...(plans.has(event.id)||Array.isArray(event.equipmentDeliveryPlan)?{equipmentDeliveryPlan:copy(plans.get(event.id)||event.equipmentDeliveryPlan||[]).map(entry=>({...entry,...(entry.source==='draft-transfer'?{source:'approved-delivery'}:{})}))}:{}),...(list(event.planEquipmentChanges).length?{sections:copy(event.sections),planEquipmentChanges:copy(event.planEquipmentChanges)}:{})}));
+  }
+  function validateDeliveryPlan(event, raw, inventory) {
+    if(!Array.isArray(raw))throw new Error('El plan de entregas debe ser una lista.');
+    if(!raw.length)return [];
+    if(event.setupApplies===false||!localTime(event.setupAt)||localTime(event.startAt)<=localTime(event.setupAt))throw new Error('El complemento necesita un montaje anterior al evento.');
+    const identity=typeof module==='object'&&module.exports?require('./equipment-identity.js'):root.EquipmentIdentity;
+    const items=(Array.isArray(inventory)?inventory:list((inventory?.state||inventory)?.items)).map(record=>record.item||record);
+    const amounts=new Map();
+    for(const section of list(event.sections))for(const rawLine of list(section.items)){
+      const line=Array.isArray(rawLine)?{quantity:rawLine[0],description:rawLine[1]}:rawLine;
+      const item=identity?.resolve?.(line,items)?.item;
+      if(item&&Number(line?.quantity)>0&&!line.procurementChoice&&!line.procurementPreference)amounts.set(item.id,(amounts.get(item.id)||0)+Number(line.quantity));
+    }
+    const totals=new Map();
+    return raw.map(entry=>{
+      const id=String(entry?.warehouseInventoryId||''),quantity=Number(entry?.quantity),item=items.find(item=>String(item.id)===id);
+      if(entry?.phase!=='event'||!id||!Number.isFinite(quantity)||quantity<=0||!item||item.archived||identity?.classification?.(item)?.pending||identity?.itemType?.(item)==='consumible')throw new Error('El complemento requiere equipo identificado, cantidad positiva y fase del evento.');
+      if(['neededAt','deliveryNeededAt','setupAt','startAt'].some(field=>entry[field]))throw new Error('El complemento usa la fecha de inicio del evento.');
+      totals.set(id,(totals.get(id)||0)+quantity);
+      if(totals.get(id)>(amounts.get(id)||0)+1e-9)throw new Error('El complemento supera el equipo requerido por el evento.');
+      if(entry.transferId!==undefined&&(typeof entry.transferId!=='string'||!entry.transferId||entry.transferId.length>240))throw new Error('La referencia del complemento no es válida.');
+      return {warehouseInventoryId:id,quantity,phase:'event',...(['draft-transfer','approved-delivery'].includes(entry.source)?{source:entry.source}:{}),...(entry.transferId?{transferId:entry.transferId}:{})};
+    });
   }
   function recommendedIds(plan, edits=[]) {
     const ids=new Set(list(plan?.routeBundles).filter(bundle=>bundle.recommended&&bundle.status==='ready').flatMap(bundle=>list(bundle.recommendedTransferIds)));
-    return list(plan?.candidates).filter(route=>ids.has(route.id)&&!route.requiresManualReview&&!(edits.find(edit=>edit.id===route.id)?.quantity===0)).map(route=>route.id);
+    return list(plan?.candidates).filter(route=>ids.has(route.id)&&!route.requiresManualReview&&!route.requiresDeliveryConfirmation&&!(edits.find(edit=>edit.id===route.id)?.quantity===0)).map(route=>route.id);
   }
   function recommendedEdits(plan, ids, edits=[]) {
     const next=copy(edits);
@@ -52,14 +76,16 @@
     let committedIds = [], committedEstimates = [], committedEdits = [], committedSplitOrigins = [], committedExplicit = false, cached = null, cachedKey = '', requestVersion = 0, resetVersion = 0, lastError='';
     // Accepted route identities outlive the computed cache. A report for one
     // file must still filter its endpoints while a refresh is in flight.
+    let committedDeliveryApprovals = new Map(), workDeliveryApprovals = new Map(), workReleasedDeliveryIds = new Set();
     let committedRoutes = new Map(), committedReviewedOrigins = [], committedReviewScopes = new Map();
+    let confirmationCancelled=null;
     let overlay = null, confirmation = null, workEvents = null, workIds = [], workEstimates = [], workEdits = [], workSplitOrigins = [], workPlan = null, workBusy = false, modalVersion = 0, lastFocus = null, openedSourceKey = '', initialDraftKey = '', editorOpen = false, focusedPair = null;
     let workReviewedOrigins = new Set(), workDownload = null;
     const currentEvents = () => copy(bridge.events());
     const estimates = edits => mergeEstimates(bridge.transferOptions?.()?.routeEstimates || [],edits);
     const dataKey = (events,ids,routes,edits,splitOrigins=[]) => JSON.stringify([events,bridge.inventory(),bridge.range?.(),ids,routes,edits,splitOrigins]);
     const sourceKey = () => JSON.stringify([bridge.events(),bridge.inventory(),bridge.range?.(),bridge.transferOptions?.()]);
-    const draftKey = () => JSON.stringify([eventPatches(workEvents||[]),[...workIds].sort(),workEstimates,workEdits,[...workSplitOrigins].sort(),[...workReviewedOrigins].sort()]);
+    const draftKey = () => JSON.stringify([eventPatches(workEvents||[]),[...workIds].sort(),workEstimates,workEdits,[...workSplitOrigins].sort(),[...workReviewedOrigins].sort(),[...workDeliveryApprovals].sort(),[...workReleasedDeliveryIds].sort()]);
     const allowed = () => typeof window === 'undefined' || !window.LiveAccess?.can || window.LiveAccess.can(window.LIVE_SESSION,'equipment.reports');
     const notify = () => options.onChange?.(cached);
     function reviewEventKey(event) {
@@ -68,7 +94,7 @@
       // actually reviewed. Correcting an imported chart must reopen that
       // comparison, while unrelated batches and source notes do not reset it.
       return JSON.stringify({place:event.place||'',mapUrl:event.mapUrl||'',location:event.location||null,coordinates:event.coordinates||null,
-        setupApplies:event.setupApplies!==false,setupAt:event.setupAt||'',startAt:event.startAt||'',endAt:event.endAt||'',teardownAt:event.teardownAt||'',equipmentInAt:event.equipmentInAt||'',equipmentOutAt:event.equipmentOutAt||'',
+        setupApplies:event.setupApplies!==false,setupAt:event.setupAt||'',startAt:event.startAt||'',endAt:event.endAt||'',teardownAt:event.teardownAt||'',equipmentInAt:event.equipmentInAt||'',equipmentOutAt:event.equipmentOutAt||'',equipmentDeliveryPlan:event.equipmentDeliveryPlan||[],
         sections:list(event.sections||event.documentSections).map(section=>({title:section.title||'',items:list(section.items).map(raw=>{
           const line=Array.isArray(raw)?{quantity:raw[0],description:raw[1]}:raw;
           return [line?.quantity,line?.description,line?.warehouseInventoryId||'',line?.procurementChoice||'',line?.procurementPreference||''];
@@ -96,11 +122,11 @@
       const belongs=id=>{const route=known.get(id);return !!route&&ids.has(route.fromEventId)&&ids.has(route.toEventId);};
       const selectedTransferIds=committedIds.filter(belongs);
       return {selectedTransferIds,transferEdits:copy(committedEdits.filter(edit=>belongs(edit.id))),routeEstimates:estimates(committedEstimates),splitAuthorizedOrigins:committedSplitOrigins.filter(id=>ids.has(id)),
-        reviewedOriginEventIds:reviewedOriginsFor(currentEvents()).filter(id=>ids.has(id))};
+        deliveryAuthorizedTransferIds:selectedTransferIds.filter(id=>committedDeliveryApprovals.has(id)),reviewedOriginEventIds:reviewedOriginsFor(currentEvents()).filter(id=>ids.has(id))};
     }
-    async function calculate(events, ids, routes, edits=[],splitAuthorizedOrigins=[]) {
+    async function calculate(events, ids, routes, edits=[],splitAuthorizedOrigins=[],deliveryApprovals=committedDeliveryApprovals,releasedDeliveryTransferIds=[]) {
       if (!allowed()) throw new Error('Su usuario no tiene permiso para generar reportes de equipo.');
-      const response = await fetcher('/api/cuadros-equipo/reportes/provisional',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({...bridge.range?.(),mode:'plan',format:'json',events,selectedTransferIds:ids,transferEdits:edits,routeEstimates:routes,splitAuthorizedOrigins})});
+      const response = await fetcher('/api/cuadros-equipo/reportes/provisional',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({...bridge.range?.(),mode:'plan',format:'json',events,selectedTransferIds:ids,transferEdits:edits,routeEstimates:routes,splitAuthorizedOrigins,deliveryAuthorizedTransferIds:ids.filter(id=>deliveryApprovals.has(id)),releasedDeliveryTransferIds})});
       if(!allowed())throw new Error('Su usuario ya no tiene permiso para generar reportes de equipo.');
       if (!response.ok) {
         const detail = await response.json().catch(()=>({}));
@@ -220,7 +246,7 @@
         if(value!==Number(route.quantity)||text||existing) {
           workEdits=workEdits.filter(edit=>edit.id!==route.id);workEdits.push({id:route.id,quantity:value,note:text});
         }
-        if(value===0){workIds=workIds.filter(id=>id!==route.id);workReviewedOrigins.add(route.fromEventId);}
+        if(value===0){workReleasedDeliveryIds.add(route.id);workIds=workIds.filter(id=>id!==route.id);workReviewedOrigins.add(route.fromEventId);}
       }
     }
     function renderEditorPlan() {
@@ -245,6 +271,7 @@
         const edit=editFor(route);
         if(input.checked&&edit?.quantity===0){input.checked=false;status('Indique una cantidad mayor que 0 para incluir este equipo.',true);return;}
         workReviewedOrigins.add(route.fromEventId);
+        if(input.checked&&!confirmDelivery([route],()=>{workIds=[...new Set([...workIds,route.id])];return recalculate(false);})){input.checked=false;return;}
         const destinations=originDestinations(workIds,workPlan.candidates,route.fromEventId);
         if(input.checked&&destinations.some(id=>id!==route.toEventId)&&(!destinations.includes(route.toEventId)||!workSplitOrigins.includes(route.fromEventId))) {
           input.checked=false;
@@ -252,6 +279,7 @@
             workIds=[...new Set([...workIds,route.id])];workSplitOrigins=[...new Set([...workSplitOrigins,route.fromEventId])];return recalculate(false);
           });
         }
+        if(input.checked)workReleasedDeliveryIds.delete(route.id);else workReleasedDeliveryIds.add(route.id);
         workIds=input.checked?[...new Set([...workIds,route.id])]:workIds.filter(id=>id!==route.id);
         if(originDestinations(workIds,workPlan.candidates,route.fromEventId).length<=1)workSplitOrigins=workSplitOrigins.filter(id=>id!==route.fromEventId);
         return recalculate(false);
@@ -262,7 +290,7 @@
         const bundle=list(workPlan.routeBundles)[Number(button.dataset.draftChooseBundle)];if(!bundle||bundle.status!=='ready')return;
         workReviewedOrigins.add(bundle.fromEventId);
         const remove=new Set(workPlan.candidates.filter(route=>route.fromEventId===bundle.fromEventId).map(route=>route.id));
-        const chosen=workPlan.candidates.filter(route=>route.fromEventId===bundle.fromEventId&&route.toEventId===bundle.toEventId&&!route.requiresManualReview&&editFor(route)?.quantity!==0).map(route=>route.id);
+        const chosen=workPlan.candidates.filter(route=>route.fromEventId===bundle.fromEventId&&route.toEventId===bundle.toEventId&&!route.requiresManualReview&&!route.requiresDeliveryConfirmation&&editFor(route)?.quantity!==0).map(route=>route.id);
         workIds=[...new Set([...workIds.filter(id=>!remove.has(id)),...chosen])];workSplitOrigins=workSplitOrigins.filter(id=>id!==bundle.fromEventId);
         return recalculate(false);
       }));
@@ -285,11 +313,21 @@
     function briefView() {return presentation()?.build?.({...workPlan,reviewedOriginEventIds:[...workReviewedOrigins]},workEvents,{includeAlternatives:true});}
     function cardRoutes(card) {return list(workPlan?.candidates).filter(route=>route.fromEventId===card.fromEventId&&route.toEventId===card.toEventId);}
     function cardIsSelected(card) {return cardRoutes(card).some(route=>workIds.includes(route.id))||card.status==='confirmed';}
+    function confirmDelivery(routes,onAccept,onCancel) {
+      const pending=list(routes).filter(route=>route.deliveryPhase==='event'&&Number(route.confirmationQuantity??editFor(route)?.quantity??route.quantity)>0
+        &&(workDeliveryApprovals.get(route.id)||0)<Number(route.confirmationQuantity??editFor(route)?.quantity??route.quantity));
+      if(!pending.length)return true;
+      const quantities=pending.map(route=>({route,quantity:Number(route.confirmationQuantity??editFor(route)?.quantity??route.quantity)}));
+      const detail=quantities.map(({route,quantity})=>`${quantity} × ${route.description} · llegada antes de ${localTime(route.deliveryNeededAt).replace('T',' ')}`).join('; ');
+      confirmAction('Confirmar complemento posterior al montaje',`Confirma que estas cantidades pueden llegar después del montaje y antes del inicio del evento: ${detail}. El resto del equipo conserva su hora de montaje. El equipo instalado permanece ocupado.`,()=>{
+        quantities.forEach(({route,quantity})=>{workDeliveryApprovals.set(route.id,quantity);workReleasedDeliveryIds.delete(route.id);});return onAccept();
+      },onCancel);return false;
+    }
     async function togglePair(card) {
       if(!card||workBusy||confirmation)return;
       try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);renderPlan();return;}
       if(cardIsSelected(card)) {
-        const remove=new Set(cardRoutes(card).map(route=>route.id));workIds=workIds.filter(id=>!remove.has(id));workReviewedOrigins.add(card.fromEventId);
+        const remove=new Set(cardRoutes(card).map(route=>route.id));remove.forEach(id=>workReleasedDeliveryIds.add(id));workIds=workIds.filter(id=>!remove.has(id));workReviewedOrigins.add(card.fromEventId);
         if(originDestinations(workIds,workPlan.candidates,card.fromEventId).length<=1)workSplitOrigins=workSplitOrigins.filter(id=>id!==card.fromEventId);
         return recalculate(false);
       }
@@ -303,6 +341,20 @@
       if(!editorOpen)toggleEditor();else renderEditorPlan();
       overlay?.querySelector('[data-draft-editor]')?.scrollIntoView?.({block:'start',behavior:'smooth'});
     }
+    function phaseDetails(card) {
+      const target=workEvents.find(event=>event.id===card.toEventId)||{},source=workEvents.find(event=>event.id===card.fromEventId)||{};
+      const deadline=localTime(card.deliveryNeededAt||(card.deliveryPhase==='event'?target.startAt:target.setupApplies===false?target.startAt:target.setupAt)).replace('T',' ');
+      const release=([localTime(source.teardownAt),localTime(source.endAt)].filter(Boolean).sort().at(-1)||'').replace('T',' ');
+      return card.deliveryPhase==='event'
+        ? `Complemento del evento: sale después de la liberación del origen (${release||'por verificar'}) y debe llegar antes del inicio (${deadline||'por verificar'}). Solo las cantidades que confirme pueden entregarse después del montaje; el equipo ya instalado sigue ocupado.`
+        : `Carga para ${target.setupApplies===false?'el inicio':'el montaje'}: debe llegar antes de ${deadline||'la hora pendiente'}. Queda ocupada en este destino hasta su liberación. Otro origen puede completar únicamente el saldo que llegue a tiempo.`;
+    }
+    function coverageHtml(card) {
+      const actual=card.destinationCompletion;if(!actual?.applicable)return '';
+      const contributions=list(actual.contributions);
+      const potential=list(actual.potentialContributions).filter(origin=>origin.fromEventId!==card.fromEventId&&!origin.replacesOriginChoice&&Number(origin.percentage)>0);
+      return `<div class="equipment-draft-destination-coverage"><h4>Cobertura del equipo del destino</h4>${contributions.length?`<ul>${contributions.map(origin=>`<li><strong>${esc(origin.percentageLabel)}</strong> desde ${esc(origin.fromLabel)} · ${esc(origin.fromDayLabel)}${origin.deliveryPhase==='event'?' · complemento antes del evento':' · entrega para montaje/inicio'}</li>`).join('')}</ul>`:'<p>No hay aportes seleccionados para este destino.</p>'}<p><strong>Cubierto: ${esc(actual.coveredPercentageLabel)} · Pendiente: ${esc(actual.pendingPercentageLabel)} · Total: 100%</strong></p>${!card.selected&&card.projectedDestinationCompletion?.applicable?`<p>Si elige este tramo: cobertura ${esc(card.projectedDestinationCompletion.coveredPercentageLabel)}; pendiente ${esc(card.projectedDestinationCompletion.pendingPercentageLabel)}.</p>`:''}${Number(actual.pendingPercentage)>0&&potential.length?`<details open><summary>Opciones para completar el saldo</summary><ul>${potential.map(origin=>`<li><strong>Hasta ${esc(origin.percentageLabel)}</strong> desde ${esc(origin.fromLabel)} · ${esc(origin.fromDayLabel)}${origin.deliveryPhase==='event'?` → antes del evento ${esc(localTime(origin.deliveryNeededAt).replace('T',' '))}`:''}. ${origin.requiresVerification?'Debe verificar el traslado y confirmar la entrega.':'Debe seleccionarlo y validar existencias.'} Cobertura prevista: ${esc(origin.projectedCoveredPercentageLabel)}; pendiente: ${esc(origin.projectedPendingPercentageLabel)}.</li>`).join('')}</ul><p>Son alternativas; no se suman hasta seleccionarlas y validarlas.</p></details>`:''}<small>El porcentaje cuenta cada referencia y la parte de su cantidad cubierta. Los consumibles se calculan por separado para compra.</small></div>`;
+    }
     function renderPlan() {
       if(!overlay)return;
       overlay.querySelectorAll('[data-draft-download]').forEach(button=>{button.disabled=workBusy||!workPlan||typeof options.onDownload!=='function'||list(workPlan.invalidSelections).length>0;});
@@ -314,14 +366,14 @@
       const selectedCount=cards.filter(card=>cardIsSelected(card)).length;
       total.textContent=`Tienes ${view.eventCount} ${view.eventCount===1?'evento':'eventos'} · ${cards.length} ${cards.length===1?'trasiego disponible':'trasiegos disponibles'} · ${selectedCount} ${selectedCount===1?'seleccionado':'seleccionados'}`;
       const equipment=items=>list(items).length?`<ul>${list(items).map(item=>`<li><strong>${esc(item.quantity)} ×</strong> <span>${esc(item.description)}</span>${item.note?`<small class="equipment-draft-item-note">${esc(item.note)}</small>`:''}</li>`).join('')}</ul>`:'<p>Ninguno.</p>';
-      host.innerHTML=cards.length?`<p class="equipment-draft-pair-help">Se comparan todos los eventos del día siguiente, según su fecha de montaje. Marque los trasiegos que desea; elegir otro destino del mismo origen sustituye la elección anterior.</p>${cards.map((card,index)=>{
+      host.innerHTML=cards.length?`<p class="equipment-draft-pair-help">Se comparan días consecutivos: día 1 → día 2 y día 2 → día 3. Cada destino separa la carga del montaje y el complemento autorizado antes del evento. Marque los trasiegos que desea; elegir otro destino del mismo origen sustituye la elección anterior.</p>${cards.map((card,index)=>{
         const selected=cardIsSelected(card),selectable=card.status!=='confirmed'&&(card.selectable!==false||card.needsVerification||selected);
-        return `<article class="equipment-draft-recommendation ${card.needsVerification?'needs-review':''} ${selected?'is-selected':''}" data-draft-recommendation="${esc(card.id)}"><div class="equipment-draft-recommendation-heading"><label class="equipment-draft-pair-choice"><input type="checkbox" data-draft-pair="${index}" aria-label="Seleccionar trasiego ${esc(card.fromLabel)} a ${esc(card.toLabel)}" ${selected?'checked':''} ${workBusy||!selectable?'disabled':''}><span><span class="equipment-draft-pair-title">${esc(card.fromLabel)} · ${esc(card.fromDayLabel)}</span><span aria-hidden="true">→</span><span class="equipment-draft-pair-title">${esc(card.toLabel)} · ${esc(card.toDayLabel)}</span></span></label><strong class="equipment-draft-coincidence">${esc(card.percentageLabel)}${card.percentage===null?'':' de coincidencia'}</strong></div><div class="equipment-draft-pair-actions"><strong class="equipment-draft-pair-state">${card.status==='confirmed'?'Trasiego confirmado':selected?'Seleccionado':card.needsVerification?'Pendiente de verificar traslado':card.selectable===false?'Sin unidades propias disponibles':card.recommended?'Mayor coincidencia recomendada':'Alternativa disponible'}</strong><button type="button" data-draft-edit-pair="${index}" ${workBusy?'disabled':''}>Editar este trasiego</button>${[['transfer','PDF de este trasiego'],['unused','PDF de equipo no utilizado'],['completion','PDF de equipo pendiente']].map(([mode,label])=>`<button type="button" data-draft-download="${mode}" data-draft-report-pair="${index}" ${workBusy||typeof options.onDownload!=='function'?'disabled':''}>${label}</button>`).join('')}</div><p>${esc(card.recommendation)}</p>${card.needsVerification?`<p><button type="button" data-draft-review-recommendation="${index}" ${workBusy?'disabled':''}>Verificar y agregar este trasiego</button></p>`:''}<details class="equipment-draft-pair-equipment" ${selected||card.recommended?'open':''}><summary>Ver equipo del trasiego</summary><div class="equipment-draft-equipment-lists"><section><h4>Equipo que se utilizará</h4>${equipment(card.usedItems)}</section>${card.showUnusedItems===false?'':`<section><h4>Equipo que no se utilizará</h4>${card.unusedExplanation?`<p class="equipment-draft-additional-note">${esc(card.unusedExplanation)}</p>`:''}${equipment(card.unusedItems)}</section>`}${card.showAdditionalItems===false?'':`<section class="equipment-draft-additional"><h4>Equipo adicional para completar el evento</h4>${card.additionalExplanation?`<p class="equipment-draft-additional-note">${esc(card.additionalExplanation)}</p>`:''}${equipment(card.additionalItems)}</section>`}</div></details></article>`;
+        return `<article class="equipment-draft-recommendation ${card.needsVerification?'needs-review':''} ${selected?'is-selected':''}" data-draft-recommendation="${esc(card.id)}"><div class="equipment-draft-recommendation-heading"><label class="equipment-draft-pair-choice"><input type="checkbox" data-draft-pair="${index}" aria-label="Seleccionar trasiego ${esc(card.fromLabel)} a ${esc(card.toLabel)}" ${selected?'checked':''} ${workBusy||!selectable?'disabled':''}><span><span class="equipment-draft-pair-title">${esc(card.fromLabel)} · ${esc(card.fromDayLabel)}</span><span aria-hidden="true">→</span><span class="equipment-draft-pair-title">${esc(card.toLabel)} · ${esc(card.toDayLabel)}</span></span></label><strong class="equipment-draft-coincidence">Coincidencia del origen: ${esc(card.percentageLabel)}</strong></div><div class="equipment-draft-pair-actions"><strong class="equipment-draft-pair-state">${card.status==='confirmed'?'Trasiego confirmado':selected?'Seleccionado':card.needsVerification?'Pendiente de verificar traslado':card.selectable===false?'Sin unidades propias disponibles':card.recommended?'Mayor coincidencia recomendada':'Alternativa disponible'}</strong><button type="button" data-draft-edit-pair="${index}" ${workBusy?'disabled':''}>Editar este trasiego</button>${[['transfer','PDF de este trasiego'],['unused','PDF de equipo no utilizado'],['completion','PDF de equipo pendiente']].map(([mode,label])=>`<button type="button" data-draft-download="${mode}" data-draft-report-pair="${index}" ${workBusy||typeof options.onDownload!=='function'?'disabled':''}>${label}</button>`).join('')}</div><p>${esc(card.recommendation)}</p><p class="equipment-draft-phase-explanation">${esc(phaseDetails(card))}</p>${coverageHtml(card)}${card.needsVerification?`<p><button type="button" data-draft-review-recommendation="${index}" ${workBusy?'disabled':''}>Verificar y agregar este trasiego</button></p>`:''}<details class="equipment-draft-pair-equipment" ${selected||card.recommended?'open':''}><summary>Ver equipo del trasiego</summary><div class="equipment-draft-equipment-lists"><section><h4>Equipo que se utilizará</h4>${equipment(card.usedItems)}</section>${card.showUnusedItems===false?'':`<section><h4>Equipo que no se utilizará</h4>${card.unusedExplanation?`<p class="equipment-draft-additional-note">${esc(card.unusedExplanation)}</p>`:''}${equipment(card.unusedItems)}</section>`}${card.showAdditionalItems===false?'':`<section class="equipment-draft-additional"><h4>Equipo adicional para completar el evento</h4>${card.additionalExplanation?`<p class="equipment-draft-additional-note">${esc(card.additionalExplanation)}</p>`:''}${equipment(card.additionalItems)}</section>`}</div></details></article>`;
       }).join('')}`:`<p>${esc(view.pendingMessage||'No hay un trasiego recomendado con los datos actuales.')}</p>`;
       host.querySelectorAll('[data-draft-pair]').forEach(input=>input.addEventListener('change',()=>togglePair(cards[Number(input.dataset.draftPair)])));
       host.querySelectorAll('[data-draft-download][data-draft-report-pair]').forEach(button=>button.addEventListener('click',()=>{
         const card=cards[Number(button.dataset.draftReportPair)];
-        return downloadReport(button.dataset.draftDownload,button,{fromEventId:card.fromEventId,toEventId:card.toEventId});
+        return downloadReport(button.dataset.draftDownload,button,{fromEventId:card.fromEventId,toEventId:card.toEventId,...(card.deliveryPhase?{deliveryPhase:card.deliveryPhase}:{})});
       }));
       host.querySelectorAll('[data-draft-edit-pair]').forEach(button=>button.addEventListener('click',()=>openPairEditor(cards[Number(button.dataset.draftEditPair)])));
       host.querySelectorAll('[data-draft-review-recommendation]').forEach(button=>button.addEventListener('click',()=>{
@@ -341,7 +393,7 @@
       host.innerHTML=`<details class="equipment-draft-events" ${workEvents.some(event=>!event.mapUrl||!event.startAt||!event.endAt||!event.equipmentInAt||event.setupApplies!==false&&!event.setupAt)?'open':''}><summary>Horarios, lugares y Google Maps de los eventos</summary><p>El equipo se libera al finalizar o al desmontaje programado, si es posterior; debe llegar antes del montaje. El regreso a bodega permite comprobar otras reservas. Use horarios de Guatemala. Pegue la ubicación de Google Maps y confirme los minutos entre lugares; el enlace no proporciona tráfico ni tiempos automáticos.</p>${workEvents.map((event,index)=>`<fieldset><legend>${esc(event.place||event.name||'Evento')} · ${esc(dateLabelForModal(event.date))}</legend><label>Ubicación<input data-draft-event="${index}" data-draft-field="place" value="${esc(event.place||'')}"></label><label>Ubicación en Google Maps (opcional)<input type="url" inputmode="url" data-draft-event="${index}" data-draft-field="mapUrl" placeholder="https://www.google.com/maps/..." value="${esc(event.mapUrl||'')}"></label><label class="equipment-draft-check"><input type="checkbox" data-draft-event="${index}" data-draft-field="setupApplies" ${event.setupApplies!==false?'checked':''}>Requiere montaje</label>${[['setupAt','Montaje'],['startAt','Inicio del evento'],['endAt','Finalización'],['teardownAt','Desmontaje (opcional)'],['equipmentInAt','Regreso a bodega']].map(([field,label])=>`<label>${label}<input type="datetime-local" data-draft-event="${index}" data-draft-field="${field}" value="${esc(localTime(event[field]))}"></label>`).join('')}</fieldset>`).join('')}<button type="button" data-draft-recalculate>Recalcular con estos datos</button></details><div data-draft-calendar></div><div data-draft-substitutions></div><div data-draft-travel></div><div class="equipment-draft-select"><button type="button" data-draft-select-all>Elegir destinos recomendados</button><button type="button" data-draft-select-none>Quitar todos los trasiegos</button></div><div data-draft-edit-routes></div>`;
       overlay.querySelector('[data-draft-recalculate]').addEventListener('click',()=>recalculate(false));
       overlay.querySelector('[data-draft-select-all]').addEventListener('click',()=>recalculate(true));
-      overlay.querySelector('[data-draft-select-none]').addEventListener('click',()=>{workIds=[];workSplitOrigins=[];list(workPlan?.routeBundles).forEach(bundle=>workReviewedOrigins.add(bundle.fromEventId));recalculate(false);});
+      overlay.querySelector('[data-draft-select-none]').addEventListener('click',()=>{workIds.forEach(id=>workReleasedDeliveryIds.add(id));for(const event of workEvents)for(const entry of list(event.equipmentDeliveryPlan))if(entry.source==='approved-delivery'&&entry.transferId)workReleasedDeliveryIds.add(entry.transferId);workIds=[];workSplitOrigins=[];list(workPlan?.routeBundles).forEach(bundle=>workReviewedOrigins.add(bundle.fromEventId));recalculate(false);});
       overlay.querySelectorAll('[data-draft-field="setupApplies"]').forEach(input=>{
         const setup=overlay.querySelector(`[data-draft-event="${input.dataset.draftEvent}"][data-draft-field="setupAt"]`);setup.disabled=!input.checked;
         input.addEventListener('change',()=>{if(!input.checked)setup.value='';setup.disabled=!input.checked;});
@@ -374,7 +426,7 @@
     }
     function reconcileProposals(plan, ids, edits, previousCandidates) {
       const current=new Map(plan.candidates.map(route=>[route.id,route])),previous=new Map(list(previousCandidates).map(route=>[route.id,route]));
-      const identity=route=>JSON.stringify([route.warehouseInventoryId,route.fromEventId,route.toEventId]);
+      const identity=route=>JSON.stringify([route.warehouseInventoryId,route.fromEventId,route.toEventId,route.deliveryPhase||'']);
       const replacement=id=>{
         if(current.has(id))return current.get(id);
         const before=previous.get(id);if(!before)return null;
@@ -390,15 +442,16 @@
     async function recalculate(selectAll=false) {
       if(!overlay||workBusy||confirmation)return false;
       try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return false;}
+      if(!confirmDelivery(list(workPlan?.candidates).filter(route=>workIds.includes(route.id)),()=>recalculate(selectAll)))return false;
       setBusy(true);const version=modalVersion,eventsToCalculate=copy(workEvents),idsToCalculate=[...workIds],estimatesToCalculate=estimates(workEstimates),editsToCalculate=copy(workEdits),splitOriginsToCalculate=[...workSplitOrigins],previousCandidates=copy(workPlan?.candidates||[]);
       status('Analizando eventos y equipo…');
       try {
-        let plan=await calculate(eventsToCalculate,idsToCalculate,estimatesToCalculate,editsToCalculate,splitOriginsToCalculate);
+        let plan=await calculate(eventsToCalculate,idsToCalculate,estimatesToCalculate,editsToCalculate,splitOriginsToCalculate,workDeliveryApprovals,[...workReleasedDeliveryIds]);
         if(!overlay||version!==modalVersion)return;
         const reconciled=reconcileProposals(plan,idsToCalculate,editsToCalculate,previousCandidates);
         if(reconciled.changed||selectAll){
           workEdits=reconciled.edits;workIds=reconciled.ids;
-          if(!reconciled.overLimit){const selected=selectAll?recommendedIds(plan,workEdits):reconciled.ids;if(selectAll){workSplitOrigins=[];workEdits=recommendedEdits(plan,selected,reconciled.edits);}plan=await calculate(eventsToCalculate,selected,estimatesToCalculate,selectAll?workEdits:reconciled.edits,selectAll?[]:splitOriginsToCalculate);}
+          if(!reconciled.overLimit){const selected=selectAll?recommendedIds(plan,workEdits):reconciled.ids;if(selectAll){workSplitOrigins=[];workEdits=recommendedEdits(plan,selected,reconciled.edits);}plan=await calculate(eventsToCalculate,selected,estimatesToCalculate,selectAll?workEdits:reconciled.edits,selectAll?[]:splitOriginsToCalculate,workDeliveryApprovals,[...workReleasedDeliveryIds]);}
         }
         if(!overlay||version!==modalVersion)return;
         workPlan=plan;if(!reconciled.overLimit)workIds=plan.selectedTransfers.map(route=>route.id);status(reconciled.overLimit?'La cantidad editada supera el nuevo máximo disponible. Redúzcala en el cuadro antes de continuar.':list(plan.invalidSelections).length?'Algunos trasiegos ya no son válidos. Revise la lista y vuelva a calcular.':'Recomendaciones actualizadas.');
@@ -417,7 +470,7 @@
       if(!await recalculate(false))return;
       if(!current()){if(overlay&&version===modalVersion)status('El plan cambió durante el cálculo. Cierre y vuelva a abrir el trasiego antes de descargar.',true);return;}
       const request={...copy(bridge.range?.()||{}),events:copy(workEvents),selectedTransferIds:[...workIds],transferEdits:copy(workEdits),
-        routeEstimates:estimates(workEstimates),splitAuthorizedOrigins:[...workSplitOrigins],reviewedOriginEventIds:[...workReviewedOrigins],
+        routeEstimates:estimates(workEstimates),splitAuthorizedOrigins:[...workSplitOrigins],deliveryAuthorizedTransferIds:workIds.filter(id=>workDeliveryApprovals.has(id)),releasedDeliveryTransferIds:[...workReleasedDeliveryIds],reviewedOriginEventIds:[...workReviewedOrigins],
         reportSnapshotId:workPlan.snapshotId,mode:mode==='unused'?'transfer':mode,transferReportPair:copy(reportPair),...(mode==='unused'?{transferReportView:'unused'}:{}),format:'pdf'};
       const controller=typeof root.AbortController==='function'?new root.AbortController():null;
       workDownload=controller;setBusy(true);status(mode==='completion'?'Preparando el PDF de equipo pendiente…':mode==='unused'?'Preparando el PDF de equipo no utilizado…':'Preparando el PDF de trasiego…');
@@ -429,32 +482,35 @@
       }catch(error){if(current())status(error?.message||'No se pudo descargar el PDF. Puede reintentarlo.',true);}
       finally{if(overlay&&version===modalVersion){workDownload=null;setBusy(false);renderPlan();}}
     }
-    function dismissConfirmation() {
+    function dismissConfirmation(cancelled=true) {
+      const cancel=confirmationCancelled;confirmationCancelled=null;
       confirmation?.remove();confirmation=null;
       const dialog=overlay?.querySelector('.equipment-draft-dialog');if(dialog)dialog.inert=false;
+      if(overlay)renderPlan();
       overlay?.querySelector('[data-draft-apply]')?.focus?.();
+      if(cancelled)cancel?.();
     }
-    function confirmAction(title,message,onAccept) {
+    function confirmAction(title,message,onAccept,onCancel) {
       if(!overlay||confirmation)return;
-      const version=modalVersion;
+      const version=modalVersion;confirmationCancelled=onCancel||null;
       confirmation=doc.createElement('div');confirmation.className='equipment-draft-confirm-overlay';
       confirmation.innerHTML=`<section class="equipment-draft-confirm" role="alertdialog" aria-modal="true" aria-labelledby="equipmentDraftConfirmTitle"><button type="button" data-draft-confirm-close aria-label="Cerrar confirmación sin aplicar">×</button><h3 id="equipmentDraftConfirmTitle">${esc(title)}</h3><p>${esc(message)}</p><div><button type="button" data-draft-confirm-cancel>Cancelar</button><button type="button" data-draft-confirm-accept>Aceptar</button></div></section>`;
       overlay.querySelector('.equipment-draft-dialog').inert=true;overlay.append(confirmation);
       const activeConfirmation=confirmation;
       const isCurrent=()=>!!overlay&&modalVersion===version&&confirmation===activeConfirmation;
-      confirmation.querySelector('[data-draft-confirm-accept]').addEventListener('click',()=>{if(!isCurrent())return;dismissConfirmation();return onAccept();});
+      confirmation.querySelector('[data-draft-confirm-accept]').addEventListener('click',()=>{if(!isCurrent())return;dismissConfirmation(false);return onAccept();});
       confirmation.querySelectorAll('[data-draft-confirm-cancel],[data-draft-confirm-close]').forEach(button=>button.addEventListener('click',()=>{if(isCurrent())dismissConfirmation();}));
       confirmation.querySelector('[data-draft-confirm-cancel]').focus?.();
     }
     function close() {
       workDownload?.abort();workDownload=null;
-      modalVersion++;confirmation?.remove();confirmation=null;overlay?.remove();overlay=null;workEvents=null;workIds=[];workEdits=[];workEstimates=[];workSplitOrigins=[];workReviewedOrigins=new Set();workPlan=null;workBusy=false;editorOpen=false;focusedPair=null;lastFocus?.focus?.();
+      modalVersion++;confirmationCancelled=null;confirmation?.remove();confirmation=null;overlay?.remove();overlay=null;workEvents=null;workReleasedDeliveryIds=new Set();workIds=[];workEdits=[];workEstimates=[];workSplitOrigins=[];workReviewedOrigins=new Set();workPlan=null;workBusy=false;editorOpen=false;focusedPair=null;lastFocus?.focus?.();
     }
     function reset() {
       // A new plan must not inherit a pending response or an accepted choice
       // from the discarded one. Closing alone intentionally keeps selections.
       resetVersion++;requestVersion++;close();
-      committedIds=[];committedEstimates=[];committedEdits=[];committedSplitOrigins=[];committedExplicit=false;
+      committedDeliveryApprovals=new Map();workDeliveryApprovals=new Map();committedIds=[];committedEstimates=[];committedEdits=[];committedSplitOrigins=[];committedExplicit=false;
       committedRoutes=new Map();committedReviewedOrigins=[];committedReviewScopes=new Map();
       cached=null;cachedKey='';lastError='';openedSourceKey='';initialDraftKey='';lastFocus=null;
       notify();
@@ -466,24 +522,24 @@
       const generation=resetVersion;
       setBusy(true);status('Validando cambios con el inventario actual antes de aplicarlos…');
       try{
-        let plan=await calculate(snapshot.events,snapshot.ids,estimates(snapshot.estimates),snapshot.edits,snapshot.splitOrigins);
+        let plan=await calculate(snapshot.events,snapshot.ids,estimates(snapshot.estimates),snapshot.edits,snapshot.splitOrigins,snapshot.deliveryApprovals,snapshot.releasedDeliveryTransferIds);
         if(!overlay||version!==modalVersion)return;
         const reconciled=reconcileProposals(plan,snapshot.ids,snapshot.edits,workPlan?.candidates);
         if(reconciled.missingSelection){workPlan=plan;workIds=reconciled.ids;workEdits=reconciled.edits;throw new Error('Una ruta elegida dejó de ser viable con los datos editados. Revise los trasiegos y vuelva a calcular antes de aplicar. No se guardó ningún cambio.');}
         if(reconciled.changed){
           if(reconciled.overLimit){workPlan=plan;workEdits=reconciled.edits;workIds=reconciled.ids;throw new Error('La cantidad editada supera el nuevo máximo disponible. Redúzcala antes de continuar.');}
           snapshot.ids=reconciled.ids;snapshot.edits=reconciled.edits;
-          plan=await calculate(snapshot.events,snapshot.ids,estimates(snapshot.estimates),snapshot.edits,snapshot.splitOrigins);
+          plan=await calculate(snapshot.events,snapshot.ids,estimates(snapshot.estimates),snapshot.edits,snapshot.splitOrigins,snapshot.deliveryApprovals,snapshot.releasedDeliveryTransferIds);
         }
         if(!overlay||version!==modalVersion||!allowed())return;
         if(sourceKey()!==openedSourceKey)throw new Error('Los eventos o el inventario cambiaron durante la validación. Cierre y vuelva a abrir el trasiego. No se aplicó ningún cambio.');
         if(list(plan.invalidSelections).length){workPlan=plan;status('Cambió el plan. Revise la lista y aplique nuevamente.',true);return;}
-        const patches=eventPatches(snapshot.events);
+        const patches=eventPatches(snapshot.events,plan.eventDeliveryPlans);
         if(typeof bridge.updateEventDetails!=='function'&&JSON.stringify(patches)!==JSON.stringify(eventPatches(currentEvents())))throw new Error('No se pudieron aplicar los horarios. Actualice la página y vuelva a revisar el plan.');
         const updated=bridge.updateEventDetails?.(patches);
         if(updated===false)throw new Error('No se pudieron guardar los cambios del evento. Su selección anterior se conserva.');
         if(updated&&typeof updated.then==='function')throw new Error('La actualización del evento debe aplicarse de forma inmediata. Recargue la página.');
-        committedIds=plan.selectedTransfers.map(route=>route.id);committedEstimates=copy(snapshot.estimates);committedEdits=copy(snapshot.edits);committedSplitOrigins=[...snapshot.splitOrigins];committedExplicit=true;cached=null;cachedKey='';
+        committedDeliveryApprovals=new Map(snapshot.deliveryApprovals);committedIds=plan.selectedTransfers.map(route=>route.id);committedEstimates=copy(snapshot.estimates);committedEdits=copy(snapshot.edits);committedSplitOrigins=[...snapshot.splitOrigins];committedExplicit=true;cached=null;cachedKey='';
         const acceptedRouteIds=new Set([...committedIds,...committedEdits.map(edit=>edit.id)]);
         committedRoutes=new Map([...list(plan.candidates),...list(plan.selectedTransfers)].filter(route=>acceptedRouteIds.has(route.id)).map(route=>[route.id,{id:route.id,fromEventId:route.fromEventId,toEventId:route.toEventId}]));
         committedReviewedOrigins=[...snapshot.reviewedOrigins];
@@ -502,9 +558,9 @@
       // The short report may show a conditional match before its directed
       // travel time is reviewed. Only the displayed pairs may become a choice;
       // a percentage is never itself an inventory or rental credit.
-      const version=modalVersion,before={ids:[...workIds],edits:copy(workEdits),splitOrigins:[...workSplitOrigins]};
-      if(replaceOrigins){const origins=new Set(cards.map(card=>card.fromEventId)),remove=new Set(list(workPlan?.candidates).filter(route=>origins.has(route.fromEventId)&&!cards.some(card=>card.fromEventId===route.fromEventId&&card.toEventId===route.toEventId)).map(route=>route.id));workIds=workIds.filter(id=>!remove.has(id));workSplitOrigins=workSplitOrigins.filter(id=>!origins.has(id));}
-      const restore=async message=>{if(!overlay||version!==modalVersion)return false;workIds=before.ids;workEdits=before.edits;workSplitOrigins=before.splitOrigins;await recalculate(false);if(overlay&&version===modalVersion)status(message,true);return false;};
+      const version=modalVersion,before={ids:[...workIds],edits:copy(workEdits),splitOrigins:[...workSplitOrigins],released:[...workReleasedDeliveryIds]};
+      if(replaceOrigins){const origins=new Set(cards.map(card=>card.fromEventId)),remove=new Set(list(workPlan?.candidates).filter(route=>origins.has(route.fromEventId)&&!cards.some(card=>card.fromEventId===route.fromEventId&&card.toEventId===route.toEventId)).map(route=>route.id));remove.forEach(id=>workReleasedDeliveryIds.add(id));workIds=workIds.filter(id=>!remove.has(id));workSplitOrigins=workSplitOrigins.filter(id=>!origins.has(id));}
+      const restore=async message=>{if(!overlay||version!==modalVersion)return false;workIds=before.ids;workEdits=before.edits;workSplitOrigins=before.splitOrigins;workReleasedDeliveryIds=new Set(before.released);await recalculate(false);if(overlay&&version===modalVersion)status(message,true);return false;};
       if(!await recalculate(false))return replaceOrigins?restore('No se pudo cambiar el destino. Se conserva su selección anterior.'):false;
       if(!overlay||version!==modalVersion)return false;
       const pair=(from,to)=>JSON.stringify([from,to]),selectedPairs=new Set(cards.map(card=>pair(card.fromEventId,card.toEventId))),remaining=new Map();
@@ -538,7 +594,9 @@
         if(!additions.length)return restore('No hay unidades propias disponibles para aplicar la ruta propuesta. Revise las existencias y las demás reservas. No se aplicó ningún cambio.');
         chosen.push(...additions);
       }
+      const acceptChosen=async()=>{
       for(const {route,quantity} of chosen){
+        workReleasedDeliveryIds.delete(route.id);
         const before=editFor(route);
         workIds=[...new Set([...workIds,route.id])];
         workEdits=workEdits.filter(edit=>edit.id!==route.id);
@@ -551,7 +609,10 @@
       if(!cards.every(card=>list(workPlan.selectedTransfers).some(route=>route.fromEventId===card.fromEventId&&route.toEventId===card.toEventId))){
         return restore('El inventario actual no permite aplicar toda la propuesta. Revise el trasiego antes de continuar. No se guardó ningún cambio.');
       }
-      return true;
+      status('Trasiego seleccionado en el borrador. Guarde y aplique para actualizar el resumen.');return true;
+      };
+      if(!confirmDelivery(chosen.map(({route,quantity})=>({...route,confirmationQuantity:quantity})),acceptChosen,()=>restore('Entrega posterior cancelada. Se conserva su selección anterior.')))return false;
+      return acceptChosen();
     }
     function verifyVisibleRecommendations(cards,applyAfter=true,replaceOrigins=false) {
       if(!overlay||confirmation)return;
@@ -587,11 +648,11 @@
       try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return;}
       if(!verified){
         const cards=list(briefView()?.cards).filter(card=>['verify','recommended'].includes(card.status)&&card.recommended!==false&&!workReviewedOrigins.has(card.fromEventId));
-        if(!workIds.length&&cards.some(card=>card.needsVerification))return verifyVisibleRecommendations(cards);
-        const ready=cards.filter(card=>!card.needsVerification);
+        if(!workIds.length&&cards.some(card=>card.needsVerification&&!card.requiresDeliveryConfirmation))return verifyVisibleRecommendations(cards.filter(card=>!card.requiresDeliveryConfirmation));
+        const ready=cards.filter(card=>!card.needsVerification&&!card.requiresDeliveryConfirmation);
         if(ready.length&&!await selectVisibleRecommendations(ready))return;
       }
-      const version=modalVersion,snapshot={events:copy(workEvents),ids:[...workIds],estimates:copy(workEstimates),edits:copy(workEdits),splitOrigins:[...workSplitOrigins],reviewedOrigins:[...workReviewedOrigins]};
+      const version=modalVersion,snapshot={events:copy(workEvents),ids:[...workIds],estimates:copy(workEstimates),edits:copy(workEdits),splitOrigins:[...workSplitOrigins],reviewedOrigins:[...workReviewedOrigins],deliveryApprovals:new Map(workDeliveryApprovals),releasedDeliveryTransferIds:[...workReleasedDeliveryIds]};
       if(draftKey()===initialDraftKey)return commit(snapshot,version);
       const removing=!snapshot.ids.length&&committedIds.length;
       confirmAction('Hiciste cambios. ¿Estás seguro de que deseas continuar?',removing?'Se quitarán los trasiegos seleccionados del plan y se actualizará la renta. No se cambiarán salidas físicas.':'Se guardará y aplicará el trasiego seleccionado al resumen de equipo, incluidos los eventos de origen y destino. El servidor comprobará el inventario antes de actualizar la renta. No se registrará una salida física.',()=>commit(snapshot,version));
@@ -600,7 +661,7 @@
       if(overlay)return;
       if(!allowed()){options.onStatus?.('Su usuario no tiene permiso para generar reportes de equipo.');return;}
       workEvents=currentEvents();if(!workEvents.length){options.onStatus?.('Cargue al menos un evento con equipo.');return;}
-      workIds=[...committedIds];workEstimates=copy(committedEstimates);workEdits=copy(committedEdits);workSplitOrigins=[...committedSplitOrigins];openedSourceKey=sourceKey();lastFocus=doc.activeElement;
+      workReleasedDeliveryIds=new Set();workDeliveryApprovals=new Map(committedDeliveryApprovals);workIds=[...committedIds];workEstimates=copy(committedEstimates);workEdits=copy(committedEdits);workSplitOrigins=[...committedSplitOrigins];openedSourceKey=sourceKey();lastFocus=doc.activeElement;
       workReviewedOrigins=new Set(reviewedOriginsFor(workEvents));initialDraftKey=draftKey();
       overlay=doc.createElement('div');overlay.className='equipment-draft-overlay';overlay.innerHTML=`<section role="dialog" aria-modal="true" aria-labelledby="equipmentDraftTransferTitle" class="equipment-draft-dialog"><header><div><h2 id="equipmentDraftTransferTitle">Generar trasiego</h2></div><button type="button" data-draft-close aria-label="Cerrar sin aplicar">×</button></header><div class="equipment-draft-body"><p class="equipment-draft-event-count" data-draft-totals></p><div data-draft-routes></div><button type="button" data-draft-toggle-editor aria-expanded="false" aria-controls="equipmentDraftTransferEditor">Editar trasiego</button><div id="equipmentDraftTransferEditor" data-draft-editor hidden></div></div><footer><p role="status" aria-live="polite" data-draft-status></p><div><button type="button" data-draft-close>Cancelar</button><button type="button" data-draft-apply disabled>Guardar y aplicar trasiego</button></div></footer></section>`;
       doc.body.append(overlay);
@@ -617,7 +678,7 @@
       overlay.querySelector('[data-draft-close]').focus?.();await recalculate(!committedExplicit);
     }
     const dateLabelForModal=value=>/^\d{4}-\d{2}-\d{2}$/.test(value||'')?value.split('-').reverse().join('/'):'Fecha pendiente';
-    return {show,close,reset,refresh,result,requestOptions,error:()=>lastError,selection:()=>({selectedTransferIds:[...committedIds],transferEdits:copy(committedEdits),routeEstimates:copy(committedEstimates),splitAuthorizedOrigins:[...committedSplitOrigins]}),isOpen:()=>!!overlay};
+    return {show,close,reset,refresh,result,requestOptions,error:()=>lastError,selection:()=>({selectedTransferIds:[...committedIds],transferEdits:copy(committedEdits),routeEstimates:copy(committedEstimates),splitAuthorizedOrigins:[...committedSplitOrigins],deliveryAuthorizedTransferIds:committedIds.filter(id=>committedDeliveryApprovals.has(id))}),isOpen:()=>!!overlay};
   }
-  return {create,mergeEstimates,localTime,eventPatches,recommendedIds,recommendedEdits,originDestinations};
+  return {create,mergeEstimates,localTime,eventPatches,validateDeliveryPlan,recommendedIds,recommendedEdits,originDestinations};
 });

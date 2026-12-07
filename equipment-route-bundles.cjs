@@ -29,11 +29,17 @@ function buildPairProfiles(events, rows) {
   const totals = new Map([...vectors].map(([id, vector]) => [id, [...vector.values()].reduce((sum, value) => sum + value, 0)]));
   for (const from of events) for (const to of events) {
     if (from.id === to.id) continue;
+    const delayed = list(to.equipmentDeliveryPlan).filter(entry => entry.phase === "event" && Number(entry.quantity) > 0);
+    const hasSeparateDeliveryDay = to.setupApplies !== false && text(to.setupAt).slice(0, 10) && text(to.startAt).slice(0, 10) > text(to.setupAt).slice(0, 10);
+    for (const deliveryPhase of hasSeparateDeliveryDay ? ["setup", "event"] : ["setup"]) {
+    const deliveryPreviewOnly = deliveryPhase === "event" && !delayed.length;
     let shared = 0; let union = 0; let sharedReferences = 0;
     const sharedVector = {}, transferableVector = {}, additionalVector = {}, sourceVector = {}, destinationVector = {}, unusedSourceVector = {}, sourceCoverageByReference = [], capacityVector = {}, physicalReservationsByReference = {}, reservationSpansByReference = {};
     let sourceReferences = 0, sourceCoverageSum = 0;
     for (const [id, quantity] of vectors.get(from.id)) {
-      const next = vectors.get(to.id).get(id) || 0;
+      const totalNext = vectors.get(to.id).get(id) || 0;
+      const late = Math.min(totalNext, delayed.filter(entry => text(entry.warehouseInventoryId) === id).reduce((sum, entry) => sum + Number(entry.quantity), 0));
+      const next = deliveryPhase === "event" ? deliveryPreviewOnly ? totalNext : late : totalNext - late;
       const common = Math.min(quantity, next);
       if (quantity > 0) sourceVector[id] = quantity;
       if (next > 0) destinationVector[id] = next;
@@ -60,12 +66,13 @@ function buildPairProfiles(events, rows) {
       if (next > quantity) additionalVector[id] = next - quantity;
     }
     if (!shared) continue;
-    result.set(pairId(from.id, to.id), { from, to, sharedQuantity: shared, sharedReferences, sourceReferences,
+    result.set(pairId(from.id, to.id) + (deliveryPhase === "event" ? "\u0000event" : ""), { from, to, deliveryPhase, deliveryPreviewOnly, sharedQuantity: shared, sharedReferences, sourceReferences,
       sharedVector, transferableVector, additionalVector, sourceVector, destinationVector, unusedSourceVector, sourceCoverageByReference, capacityVector, physicalReservationsByReference, reservationSpansByReference,
       sourceCoverage: sourceReferences ? sourceCoverageSum / sourceReferences : 0,
       sourceReferenceCoverage: sourceReferences ? sharedReferences / sourceReferences : 0,
       similarity: union ? shared / union : 0, destinationCoverage: totals.get(to.id) ? shared / totals.get(to.id) : 0,
       sourceQuantity: totals.get(from.id), destinationQuantity: totals.get(to.id) });
+    }
   }
   return result;
 }
@@ -110,16 +117,21 @@ function buildRouteBundles({ events, rows, candidates, options, routePolicy, tim
   const originComparisons = new Map((routePolicy.originComparisons || []).map(entry => [entry.toEventId, entry]));
   for (const profile of profiles.values()) {
     const { from, to } = profile;
-    const fromSetup = localTime(reservationStartAt(from)); const toSetup = localTime(reservationStartAt(to));
+    const deliveryTo = Policy.deliveryEvent(to, profile.deliveryPhase);
+    const fromSetup = localTime(reservationStartAt(from)); const toSetup = localTime(reservationStartAt(deliveryTo));
     // A chronological pair is represented once. Equal or overlapping windows
     // remain visible as blocked alternatives, never as a feasible handoff.
     if (Number.isFinite(fromSetup) && Number.isFinite(toSetup) && (fromSetup > toSetup || fromSetup === toSetup && from.id > to.id)) continue;
-    const comparison = comparisons.get(pairId(from.id, to.id));
+    let comparison = comparisons.get(pairId(from.id, to.id));
     if (!comparison?.allowed) continue;
-    const timing = routeTiming(from, to, options); const near = proximity(from, to, timing);
+    if ((comparison.deliveryPhase === "event") !== (profile.deliveryPhase === "event")) continue;
+    const timing = routeTiming(from, deliveryTo, options); const near = proximity(from, to, timing);
     const routeCandidates = candidates.filter((entry) => entry.fromEventId === from.id && entry.toEventId === to.id);
+    if (profile.deliveryPhase === "event" && routeCandidates.some(candidate => candidate.selected && candidate.deliveryConfirmed)) {
+      comparison = { ...comparison, requiresDeliveryConfirmation: false, deliveryConfirmed: true };
+    }
     const commonItems = rows.filter(reusable).flatMap((row) => {
-      const quantity = Math.min(Number(row.eventQuantities?.[from.id]) || 0, Number(row.eventQuantities?.[to.id]) || 0);
+      const quantity = Math.max(0, Number(profile.sharedVector?.[row.warehouseInventoryId]) || 0);
       if (!(quantity > 0)) return [];
       const candidate = routeCandidates.find((entry) => entry.warehouseInventoryId === row.warehouseInventoryId);
       return [{ warehouseInventoryId: row.warehouseInventoryId, description: row.description, category: row.category,
@@ -142,7 +154,10 @@ function buildRouteBundles({ events, rows, candidates, options, routePolicy, tim
     const destinationOrigins = originComparisons.get(to.id);
     const originComparison = destinationOrigins?.comparisons.find(entry => entry.fromEventId === from.id);
     if (originComparison?.reason) reasons.push(originComparison.reason);
-    result.push({ id: `draft-bundle-${fingerprint({ from: from.id, to: to.id })}`, fromEventId: from.id, toEventId: to.id,
+    result.push({ id: `draft-bundle-${fingerprint({ from: from.id, to: to.id, ...(profile.deliveryPhase === "event" ? { deliveryPhase: "event" } : {}) })}`, fromEventId: from.id, toEventId: to.id,
+      ...(profile.deliveryPhase === "event" ? { deliveryPhase: "event", deliveryNeededAt: to.startAt,
+        requiresDeliveryConfirmation: !comparison.deliveryConfirmed && routeCandidates.some(candidate => candidate.requiresDeliveryConfirmation),
+        ...(comparison.deliveryConfirmed ? { deliveryConfirmed: true } : {}) } : {}),
       fromName: from.name || from.place || from.id, toName: to.name || to.place || to.id, fromPlace: from.place || "", toPlace: to.place || "",
       fromMapUrl: from.mapUrl || "", toMapUrl: to.mapUrl || "", status, recommended: false, score,
       similarity: profile.similarity, sourceCoverage: profile.sourceCoverage, destinationCoverage: profile.destinationCoverage,

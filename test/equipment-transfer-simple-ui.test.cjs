@@ -17,7 +17,7 @@ test('al abrir trasiego muestra seis eventos y permite elegir la recomendación 
  assert.equal(h.get('[data-draft-totals]').textContent,'Tienes 6 eventos · 1 trasiego disponible · 1 seleccionado');
  const cards=h.modal().querySelectorAll('[data-draft-recommendation]');assert.equal(cards.length,1);
  const card=cards[0];assert.match(card.textContent,/Evento origen/);assert.match(card.textContent,/jueves 26\/11\/2026/);
- assert.match(card.textContent,/Montaje · Evento destino/);assert.match(card.textContent,/viernes 27\/11\/2026/);assert.match(card.textContent,/% de coincidencia/);
+ assert.match(card.textContent,/Montaje · Evento destino/);assert.match(card.textContent,/viernes 27\/11\/2026/);assert.match(card.textContent,/Coincidencia del origen: 50%/);
  const sections=card.querySelectorAll('section');assert.equal(sections.length,3);
  assert.match(sections[0].textContent,/Equipo que se utilizará/);assert.match(sections[0].textContent,/Referencia consola/);assert.match(sections[0].textContent,/2 ×/);
  assert.match(sections[1].textContent,/Equipo que no se utilizará/);assert.match(sections[1].textContent,/Referencia base/);

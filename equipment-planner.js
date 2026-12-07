@@ -23,7 +23,7 @@
       const event = (request.events || []).find(entry => String(entry.id) === String(id));
       const title = event ? [event.name || event.client || event.type, event.place].filter(Boolean).join(' ') : id;
       const date = String(isOrigin ? event?.startAt || event?.date || event?.setupAt || ''
-        : event?.setupApplies === false ? event?.startAt || event?.date || '' : event?.setupAt || event?.startAt || event?.date || '').slice(0, 10);
+        : pair.deliveryPhase === 'event' ? event?.startAt || event?.date || '' : event?.setupApplies === false ? event?.startAt || event?.date || '' : event?.setupAt || event?.startAt || event?.date || '').slice(0, 10);
       return [clean(title || id).slice(0, 50), /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '', clean(id).slice(-12)].filter(Boolean).join('-');
     };
     const prefix = request.mode === 'completion' ? 'Equipo-pendiente' : request.transferReportView === 'unused' ? 'Equipo-no-utilizado' : 'Trasiego';

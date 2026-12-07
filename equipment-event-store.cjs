@@ -47,6 +47,32 @@ function eventReservationStartAt(event) {
   const out = localTime(event.equipmentOutAt), start = localTime(required);
   return Number.isFinite(out) && (!Number.isFinite(start) || out < start) ? event.equipmentOutAt : required || event.equipmentOutAt || "";
 }
+function deliveryQuantity(event, itemId) {
+  return (event.equipmentDeliveryPlan || []).filter(entry => entry.phase === "event" && text(entry.warehouseInventoryId) === text(itemId))
+    .reduce((sum, entry) => sum + Number(entry.quantity), 0);
+}
+function normalizeDeliveryPlan(raw) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw invalid("El plan de entregas debe ser una lista de cantidades por equipo.");
+  return raw.map(entry => {
+    if (!entry || entry.phase !== "event" || !text(entry.warehouseInventoryId) || !(quantity(entry.quantity) > 0)) throw invalid("Cada entrega posterior necesita equipo, cantidad positiva y la fase del evento.");
+    if (["neededAt", "deliveryNeededAt", "setupAt", "startAt"].some(field => text(entry[field]))) throw invalid("La entrega posterior usa el inicio del evento; no admite una fecha independiente.");
+    if (entry.transferId !== undefined && !validId(entry.transferId)) throw invalid("La entrega tiene un identificador de trasiego no válido.");
+    return { warehouseInventoryId: text(entry.warehouseInventoryId), quantity: Number(entry.quantity), phase: "event",
+      ...(["draft-transfer", "approved-delivery"].includes(entry.source) ? { source: entry.source } : {}), ...(entry.transferId ? { transferId: entry.transferId } : {}) };
+  });
+}
+function assertDeliveryPlan(event, inventory, resolver) {
+  const entries = normalizeDeliveryPlan(event.equipmentDeliveryPlan);
+  if (!entries.length) return;
+  if (event.setupApplies === false || !(localTime(event.startAt) > localTime(event.setupAt))) throw invalid("La entrega posterior necesita un montaje anterior al inicio del evento.");
+  const items = (inventory?.state || inventory || {}).items || [];
+  for (const id of new Set(entries.map(entry => entry.warehouseInventoryId))) {
+    const item = items.find(entry => !entry.archived && String(entry.id) === id);
+    if (!item || equipmentIdentity.itemType(item) === "consumible" || equipmentIdentity.classification(item).pending) throw invalid("Solo el equipo identificado y no consumible admite una entrega posterior al montaje.");
+    if (deliveryQuantity(event, id) > eventItemQuantity(event, id, inventory, resolver) + 1e-9) throw invalid("Las entregas posteriores superan la cantidad requerida por el evento.", 409);
+  }
+}
 function eventTiming(event) {
   const setup = localTime(eventReservationStartAt(event));
   const start = localTime(event.startAt);
@@ -80,6 +106,7 @@ function normalizeEvent(id, raw) {
   if (raw.id && raw.id !== id) throw invalid("El identificador del evento no coincide.");
   if (!Array.isArray(raw.sections)) throw invalid("El evento debe incluir sus secciones de equipo.");
   const event = clone({ ...raw, ...equipmentLocation.normalizeEventLocation(raw), id, status: raw.status === "cancelled" ? "cancelled" : "confirmed" });
+  if (raw.equipmentDeliveryPlan !== undefined) event.equipmentDeliveryPlan = normalizeDeliveryPlan(raw.equipmentDeliveryPlan);
   if (event.setupApplies !== undefined && typeof event.setupApplies !== "boolean") throw invalid("Indique si el montaje aplica con un valor válido.");
   if (event.setupApplies === false && text(event.setupAt)) throw invalid("El evento indica que no aplica montaje y contiene una fecha de montaje. Revise ese dato antes de confirmar.");
   if (event.warehouseDispatchId && !validId(event.warehouseDispatchId)) throw invalid("El identificador de salida no es válido.");
@@ -269,33 +296,40 @@ function buildEquipmentLogisticsPlan(row, reservations, confirmedTransfers, opti
   // Fixed zero-minute handoffs can order events at the exact same instant.
   // Their topology wins over lexical IDs, keeping every possible reuse arc
   // acyclic without silently inventing a positive event duration.
-  const nodeById = new Map(nodes.map((entry) => [entry.eventId, entry]));
-  const indegree = new Map(nodes.map((entry) => [entry.eventId, 0]));
-  const fixedSuccessors = new Map();
+  const reservationKey = entry => entry.reservationId || entry.eventId;
+  const declarations = [], usedOutgoing = new Map();
   for (const transfer of confirmedTransfers) {
-    if (!transfer.items.some((entry) => entry.warehouseInventoryId === row.warehouseInventoryId) || !nodeById.has(transfer.fromEventId) || !nodeById.has(transfer.toEventId)) continue;
-    if (!fixedSuccessors.has(transfer.fromEventId)) fixedSuccessors.set(transfer.fromEventId, new Set());
-    if (!fixedSuccessors.get(transfer.fromEventId).has(transfer.toEventId)) {
-      fixedSuccessors.get(transfer.fromEventId).add(transfer.toEventId);
-      indegree.set(transfer.toEventId, indegree.get(transfer.toEventId) + 1);
+    const line = transfer.items.find(entry => entry.warehouseInventoryId === row.warehouseInventoryId);
+    if (!line) continue;
+    const destination = nodes.find(entry => entry.eventId === transfer.toEventId && (entry.deliveryPhase === "event") === (transfer.deliveryPhase === "event"));
+    if (!destination) continue;
+    let remaining = line.quantity;
+    for (const source of nodes.filter(entry => entry.eventId === transfer.fromEventId)) {
+      const sourceKey = reservationKey(source), available = Math.max(0, source.quantity - (usedOutgoing.get(sourceKey) || 0));
+      const amount = Math.min(remaining, available);
+      if (!(amount > epsilon)) continue;
+      declarations.push({ fromKey: sourceKey, toKey: reservationKey(destination), quantity: amount, kind: "confirmed", routeId: transfer.id, cost: 0 });
+      usedOutgoing.set(sourceKey, (usedOutgoing.get(sourceKey) || 0) + amount); remaining -= amount;
     }
   }
-  const orderedNodes = []; const emitted = new Set();
+  const indegree = new Map(nodes.map(entry => [reservationKey(entry), 0]));
+  const fixedSuccessors = new Map();
+  for (const link of declarations) {
+    if (!fixedSuccessors.has(link.fromKey)) fixedSuccessors.set(link.fromKey, new Set());
+    if (!fixedSuccessors.get(link.fromKey).has(link.toKey)) {
+      fixedSuccessors.get(link.fromKey).add(link.toKey); indegree.set(link.toKey, indegree.get(link.toKey) + 1);
+    }
+  }
+  const orderedNodes = [], emitted = new Set();
   while (orderedNodes.length < nodes.length) {
-    const next = nodes.find((entry) => !emitted.has(entry.eventId) && indegree.get(entry.eventId) === 0);
+    const next = nodes.find(entry => !emitted.has(reservationKey(entry)) && indegree.get(reservationKey(entry)) === 0);
     if (!next) break;
-    emitted.add(next.eventId); orderedNodes.push(next);
-    for (const nextId of fixedSuccessors.get(next.eventId) || []) indegree.set(nextId, indegree.get(nextId) - 1);
+    const id = reservationKey(next); emitted.add(id); orderedNodes.push(next);
+    for (const nextId of fixedSuccessors.get(id) || []) indegree.set(nextId, indegree.get(nextId) - 1);
   }
   if (orderedNodes.length === nodes.length) nodes = orderedNodes;
-  const indexById = new Map(nodes.map((entry, index) => [entry.eventId, index]));
-  const fixed = [];
-  for (const transfer of confirmedTransfers) {
-    const line = transfer.items.find((entry) => entry.warehouseInventoryId === row.warehouseInventoryId);
-    if (!line || !indexById.has(transfer.fromEventId) || !indexById.has(transfer.toEventId)) continue;
-    const from = indexById.get(transfer.fromEventId); const to = indexById.get(transfer.toEventId);
-    fixed.push({ from, to, quantity: line.quantity, kind: "confirmed", routeId: transfer.id, cost: 0 });
-  }
+  const indexById = new Map(nodes.map((entry, index) => [reservationKey(entry), index]));
+  const fixed = declarations.map(link => ({ ...link, from: indexById.get(link.fromKey), to: indexById.get(link.toKey) }));
   const physicalPoints = [];
   let instantaneousPhysicalMinimum = 0;
   for (let index = 0; index < nodes.length; index += 1) {
@@ -323,8 +357,10 @@ function buildEquipmentLogisticsPlan(row, reservations, confirmedTransfers, opti
   const incomingKitAllocations = new Map((options.routePolicy?.incomingAllocations || []).map(pair => [routePolicy.pairId(pair.fromEventId, pair.toEventId), pair]));
   for (let from = 0; from < nodes.length; from += 1) for (let to = from + 1; to < nodes.length; to += 1) {
     const previous = nodes[from]; const next = nodes[to];
+    if (previous.eventId === next.eventId) continue;
     if (previous.pendingLogistics || next.pendingLogistics || !Number.isFinite(previous.setup) || !Number.isFinite(next.setup)) continue;
-    const route = logisticsRouteTiming(previous, next, options);
+    const route = { ...logisticsRouteTiming(previous, next, options), ...(next.deliveryPhase === "event" ? {
+      deliveryPhase: "event", deliveryNeededAt: next.startAt, requiresDeliveryConfirmation: false } : {}) };
     if (previous.place && next.place && Number.isFinite(previous.end) && previous.end <= next.setup) {
       const pairKey = `${key(previous.place)}\u0000${key(next.place)}`;
       if (!routePairs.has(pairKey)) routePairs.set(pairKey, { fromPlace: route.fromPlace, toPlace: route.toPlace,
@@ -352,6 +388,30 @@ function buildEquipmentLogisticsPlan(row, reservations, confirmedTransfers, opti
       // its direct route before introducing a separate warehouse preparation.
       // Verified travel already participates in the whole-kit policy.
       cost: chosenDirect ? 0 : 1 });
+  }
+  // A later delivery is a visible proposal, never an automatic change of the
+  // assembly deadline. It becomes a physical reuse arc only after the exact
+  // reference and quantity have an authorized event-delivery allocation.
+  for (const profile of options.kitPairProfiles?.values() || []) {
+    if (profile.deliveryPhase !== "event" || !profile.deliveryPreviewOnly) continue;
+    const previousNodes = nodes.filter(node => node.eventId === profile.from.id);
+    if (!previousNodes.length || previousNodes.some(node => node.pendingLogistics || node.awaitingPhysicalReturn || node.overdueDispatch)) continue;
+    const destination = routePolicy.deliveryEvent(profile.to, "event");
+    const calendar = routePolicy.calendarPair(profile.from, destination, localTime);
+    const timing = logisticsRouteTiming(profile.from, destination, options);
+    if (!calendar.allowed || !timing.feasible || row.external) continue;
+    const sourceQuantity = previousNodes.reduce((sum, node) => sum + node.quantity, 0);
+    const outgoing = confirmedTransfers.filter(transfer => transfer.fromEventId === profile.from.id).flatMap(transfer => transfer.items)
+      .filter(line => line.warehouseInventoryId === row.warehouseInventoryId).reduce((sum, line) => sum + line.quantity, 0);
+    const incoming = confirmedTransfers.filter(transfer => transfer.toEventId === profile.to.id).flatMap(transfer => transfer.items)
+      .filter(line => line.warehouseInventoryId === row.warehouseInventoryId).reduce((sum, line) => sum + line.quantity, 0);
+    const availableQuantity = Math.max(0, Math.min(sourceQuantity - outgoing, (profile.destinationVector[row.warehouseInventoryId] || 0) - incoming, ownedCapacity));
+    if (!(availableQuantity > epsilon)) continue;
+    alternativeRoutes.push({ fromEventId: profile.from.id, toEventId: profile.to.id, fromName: profile.from.name, toName: profile.to.name,
+      fromEventName: profile.from.name, toEventName: profile.to.name, ...timing, ...calendar,
+      deliveryPhase: "event", deliveryNeededAt: profile.to.startAt, requiresDeliveryConfirmation: true,
+      warehouseInventoryId: row.warehouseInventoryId, quantity: availableQuantity, requiresConfirmation: true, recommended: false,
+      reason: "Entrega complementaria antes del inicio del evento. Requiere aceptar expresamente que esta cantidad no es necesaria durante el montaje." });
   }
   const matched = matchEquipmentReuse(nodes, candidates, fixed);
   const incoming = Array(nodes.length).fill(0); const outgoing = Array.from({ length: nodes.length }, () => []);
@@ -417,14 +477,30 @@ function buildEquipmentLogisticsPlan(row, reservations, confirmedTransfers, opti
   if (physicalConflict) warnings.push("Las rutas confirmadas y las salidas físicas se superponen y exceden las existencias reales. Cancele o ajuste las rutas incompatibles.");
   else if (mandatoryShortage > epsilon) warnings.push("No se obtuvo una asignación completa de las rutas confirmadas con este plan. Revise la secuencia antes de confirmar más trasiegos; esta advertencia no prueba que falte inventario.");
   const proposed = mandatoryShortage > epsilon || physicalConflict ? [] : [...routes.values()];
+  const mergedAlternatives = new Map();
   for (const alternative of alternativeRoutes) {
+    const id = `${alternative.fromEventId}\u0000${alternative.toEventId}\u0000${alternative.deliveryPhase || "setup"}`;
+    const previous = mergedAlternatives.get(id);
+    if (previous) previous.quantity += alternative.quantity; else mergedAlternatives.set(id, { ...alternative });
+  }
+  for (const alternative of mergedAlternatives.values()) {
+    const sourceQuantity = nodes.filter(node => node.eventId === alternative.fromEventId).reduce((sum, node) => sum + node.quantity, 0);
+    const outgoing = confirmedTransfers.filter(transfer => transfer.fromEventId === alternative.fromEventId).flatMap(transfer => transfer.items)
+      .filter(line => line.warehouseInventoryId === row.warehouseInventoryId).reduce((sum, line) => sum + line.quantity, 0);
+    const incoming = confirmedTransfers.filter(transfer => transfer.toEventId === alternative.toEventId
+      && (transfer.deliveryPhase === "event") === (alternative.deliveryPhase === "event")).flatMap(transfer => transfer.items)
+      .filter(line => line.warehouseInventoryId === row.warehouseInventoryId).reduce((sum, line) => sum + line.quantity, 0);
+    const destinationQuantity = nodes.filter(node => node.eventId === alternative.toEventId
+      && (node.deliveryPhase === "event") === (alternative.deliveryPhase === "event")).reduce((sum, node) => sum + node.quantity, 0);
+    const previewQuantity = alternative.requiresDeliveryConfirmation ? row.eventQuantities[alternative.toEventId] || 0 : destinationQuantity;
+    alternative.quantity = Math.max(0, Math.min(alternative.quantity, sourceQuantity - outgoing, previewQuantity - incoming, ownedCapacity));
     const allocated = proposed.find(route => route.fromEventId === alternative.fromEventId && route.toEventId === alternative.toEventId);
     alternative.recommendedQuantity = allocated?.quantity || 0;
     alternative.recommended = alternative.recommended && alternative.recommendedQuantity > epsilon;
   }
   if (proposed.some((route) => route.requiresTimeConfirmation)) warnings.push("Los tiempos indicados como estimación deben revisarse por origen y destino antes de confirmar el trasiego.");
   return { requiredFleet: Math.max(0, requiredFleet), rentalPotential: Math.max(0, requiredFleet - ownedCapacity), purchasePotential: 0, ownedCapacity,
-    allocations, routes: proposed, alternativeRoutes: physicalConflict ? [] : alternativeRoutes, rentalRoutes: [...rentalRoutes.values()], warnings, assumptions, optimal: mandatoryShortage <= epsilon && !physicalConflict && !nodes.some((entry) => entry.pendingLogistics),
+    allocations, routes: proposed, alternativeRoutes: physicalConflict ? [] : [...mergedAlternatives.values()].filter(route => route.quantity > epsilon), rentalRoutes: [...rentalRoutes.values()], warnings, assumptions, optimal: mandatoryShortage <= epsilon && !physicalConflict && !nodes.some((entry) => entry.pendingLogistics),
     mandatoryShortage, confirmedOwnedPeak, physicalConflict, allActiveEventCount: reservations.length, plannedEventCount: scopedReservations.length };
 }
 
@@ -444,7 +520,11 @@ function validateTransfer(transfer, events, inventory, others = [], suppliedReso
   const endedAt = localTime(from.endAt);
   const teardownAt = localTime(from.teardownAt);
   const endAt = Number.isFinite(endedAt) ? Number.isFinite(teardownAt) ? Math.max(endedAt, teardownAt) : endedAt : NaN;
-  const setupAt = localTime(eventReservationStartAt(to));
+  const deliveryTo = routePolicy.deliveryEvent(to, transfer.deliveryPhase);
+  const setupAt = localTime(eventReservationStartAt(deliveryTo));
+  if (transfer.deliveryPhase && transfer.deliveryPhase !== "event") throw invalid("La fase de entrega del trasiego no es válida.");
+  if (transfer.deliveryPhase === "event") assertDeliveryPlan(to, inventory, suppliedResolver);
+  if (text(transfer.deliveryNeededAt) && transfer.deliveryNeededAt !== to.startAt) throw invalid("Cambió el inicio del evento; revise la entrega posterior antes de confirmar.", 409);
   if (!eventTiming(from).complete || !eventTiming(to).complete || !Number.isFinite(endAt) || !Number.isFinite(setupAt) || endAt + (transfer.travelMinutes + transfer.handlingMinutes) * 60000 > setupAt) {
     throw invalid("El trasiego no tiene tiempo suficiente para desmontaje, transporte y preparación antes del siguiente montaje.");
   }
@@ -457,16 +537,20 @@ function validateTransfer(transfer, events, inventory, others = [], suppliedReso
     if (equipmentIdentity.classification(item).pending) throw invalid("Revise y confirme la clasificación del equipo en Contabilidad antes de confirmar el trasiego.");
     const sourceQuantity = eventItemQuantity(from, id, inventory, resolver);
     const destinationQuantity = eventItemQuantity(to, id, inventory, resolver);
+    const phaseQuantity = transfer.deliveryPhase === "event" ? deliveryQuantity(to, id) : destinationQuantity - deliveryQuantity(to, id);
     let outgoing = line.quantity; let incoming = line.quantity;
+    let phaseIncoming = line.quantity;
     for (const other of others) {
       if (other.id === transfer.id || other.status === "cancelled") continue;
       const amount = other.items.filter((entry) => entry.warehouseInventoryId === id).reduce((sum, entry) => sum + entry.quantity, 0);
       if (other.fromEventId === from.id) outgoing += amount;
       if (other.toEventId === to.id) incoming += amount;
+      if (other.toEventId === to.id && (other.deliveryPhase === "event") === (transfer.deliveryPhase === "event")) phaseIncoming += amount;
     }
     if (outgoing > sourceQuantity || incoming > destinationQuantity) throw invalid("La cantidad de trasiego supera el equipo del evento o ya está asignada a otra ruta.", 409);
+    if (phaseIncoming > phaseQuantity + 1e-9) throw invalid("La cantidad de trasiego supera el equipo autorizado para esa fase de entrega.", 409);
   }
-  return { from, to, endAt, setupAt };
+  return { from, to, deliveryTo, endAt, setupAt };
 }
 
 function normalizeTransfer(id, raw) {
@@ -481,7 +565,9 @@ function normalizeTransfer(id, raw) {
     if (amount <= 0) throw invalid("La cantidad de trasiego debe ser mayor a cero.");
     return { warehouseInventoryId, quantity: amount };
   });
+  if (raw.deliveryPhase !== undefined && raw.deliveryPhase !== "event") throw invalid("La fase de entrega del trasiego no es válida.");
   return { id, fromEventId: raw.fromEventId, toEventId: raw.toEventId, items,
+    ...(raw.deliveryPhase === "event" ? { deliveryPhase: "event", ...(text(raw.deliveryNeededAt) ? { deliveryNeededAt: text(raw.deliveryNeededAt) } : {}) } : {}),
     travelMinutes: quantity(raw.travelMinutes, "El tiempo de transporte"),
     handlingMinutes: quantity(raw.handlingMinutes ?? 120, "El tiempo de desmontaje y preparación"), status: "confirmed" };
 }
@@ -612,7 +698,7 @@ function createEquipmentEventStore({ directory, now = Date.now } = {}) {
       const linked = validateTransfer(transfer, state.events, inventory, state.transfers);
       // The read path deliberately honours old physical history. Only a new
       // or modified persisted route must obey today's consecutive-day policy.
-      const calendar = routePolicy.calendarPair(linked.from, linked.to, localTime);
+      const calendar = routePolicy.calendarPair(linked.from, linked.deliveryTo || linked.to, localTime);
       if (!calendar.allowed) throw invalid(`No se puede confirmar esta ruta: ${calendar.reason}`, 409);
       if (payload.splitAuthorizedOrigins !== undefined && (!Array.isArray(payload.splitAuthorizedOrigins)
           || payload.splitAuthorizedOrigins.some(value => typeof value !== "string" || !validId(value)))) throw invalid("La confirmación de división de equipo no es válida.");
@@ -662,6 +748,7 @@ function calculateEquipmentAvailability(events, inventory, options = {}) {
   const currentInventoryItems = [...inventoryById.values()];
   const inventoryResolver = equipmentIdentity.createResolver(currentInventoryItems);
   const originalInventoryResolver = equipmentIdentity.createResolver(state.items);
+  for (const event of activeEvents) assertDeliveryPlan(event, inventory, originalInventoryResolver);
   const movements = state.movements || [];
   const stock = new Map();
   for (const item of inventoryById.values()) {
@@ -772,43 +859,62 @@ function calculateEquipmentAvailability(events, inventory, options = {}) {
       // A sent reusable unit belongs to this reservation already. Add it back
       // to capacity once, then block its complete physical-out interval.
       if (id && !consumable && outstanding) stock.get(id).credited += outstanding;
-      let occupiedStart = timing.setup;
+      const lateQuantity = id && !consumable ? deliveryQuantity(event, id) : 0;
+      const totalReserved = consumable ? Math.max(0, amount - sent.consumed) : Math.max(amount, outstanding);
+      const phaseAmounts = lateQuantity > 0 ? [{ phase: "setup", quantity: Math.max(0, totalReserved - lateQuantity), requested: Math.max(0, amount - lateQuantity) },
+        { phase: "event", quantity: lateQuantity, requested: lateQuantity }] : [{ phase: "setup", quantity: totalReserved, requested: amount }];
+      let dispatchRemaining = outstanding;
+      const allOutgoing = !consumable && id ? confirmedTransfers.filter(transfer => transfer.fromEventId === event.id).flatMap(transfer => transfer.items
+        .filter(line => line.warehouseInventoryId === id).map(line => ({ quantity: line.quantity,
+          end: localTime(eventReservationStartAt(routePolicy.deliveryEvent(activeEvents.find(entry => entry.id === transfer.toEventId) || {}, transfer.deliveryPhase))) }))) : [];
+      let counted = false;
+      for (const phase of phaseAmounts) {
+      if (phaseAmounts.length > 1 && !(phase.quantity > 0)) continue;
+      const deliveryEvent = routePolicy.deliveryEvent(event, phase.phase);
+      const phaseOutstanding = Math.min(dispatchRemaining, phase.quantity); dispatchRemaining -= phaseOutstanding;
+      let occupiedStart = localTime(eventReservationStartAt(deliveryEvent));
       let occupiedEnd = timing.returned + (consumable ? 0 : preparationMinutes * 60000);
-      let reserved = consumable ? Math.max(0, amount - sent.consumed) : Math.max(amount, outstanding);
+      const reserved = phase.quantity;
       if (consumable && timing.complete && timing.setup < from && timing.returned < from && !row.external) {
         row.reservedBeforePeriod = (row.reservedBeforePeriod || 0) + reserved;
       }
-      if (outstanding && !consumable) {
+      if (phaseOutstanding && !consumable) {
         occupiedStart = Math.min(Number.isFinite(occupiedStart) ? occupiedStart : now, Number.isFinite(sent.firstOut) ? sent.firstOut : now);
         if (!Number.isFinite(occupiedEnd) || occupiedEnd < now) occupiedEnd = Infinity;
       }
-      const outgoing = !consumable && id ? confirmedTransfers.filter((transfer) => transfer.fromEventId === event.id).flatMap((transfer) => transfer.items
-        .filter((line) => line.warehouseInventoryId === id).map((line) => ({ quantity: line.quantity,
-          end: localTime(eventReservationStartAt(activeEvents.find((entry) => entry.id === transfer.toEventId) || {})) }))) : [];
+      let outgoingRemaining = reserved;
+      const outgoing = allOutgoing.flatMap(entry => {
+        const taken = Math.min(outgoingRemaining, entry.quantity); outgoingRemaining -= taken; entry.quantity -= taken;
+        return taken > 0 ? [{ quantity: taken, end: entry.end }] : [];
+      });
       const chunks = [{ quantity: Math.max(0, reserved - outgoing.reduce((sum, line) => sum + line.quantity, 0)), end: occupiedEnd }, ...outgoing];
       const intersects = Number.isFinite(occupiedStart) && occupiedStart <= to && chunks.some((chunk) => chunk.end >= from);
-      const reservation = { eventId: event.id, name: event.name || "Evento", place: event.place || "", type: event.type || "", quantity: amount,
-        remainingQuantity: reserved, setupAt: eventReservationStartAt(event), operationalNeededAt: routePolicy.neededAt(event), setupApplies: event.setupApplies, startAt: event.startAt || "", endAt: event.endAt || "", teardownAt: event.teardownAt || "", equipmentInAt: event.equipmentInAt || "",
+      const reservation = { eventId: event.id, reservationId: `${event.id}:${phase.phase}`, name: event.name || "Evento", place: event.place || "", type: event.type || "", quantity: phase.requested,
+        ...(phase.phase === "event" ? { deliveryPhase: "event", deliveryNeededAt: event.startAt } : {}),
+        remainingQuantity: reserved, setupAt: eventReservationStartAt(deliveryEvent), operationalNeededAt: routePolicy.neededAt(deliveryEvent), setupApplies: event.setupApplies, startAt: event.startAt || "", endAt: event.endAt || "", teardownAt: event.teardownAt || "", equipmentInAt: event.equipmentInAt || "",
         mapUrl: event.mapUrl || "", location: event.location || event.coordinates || null,
-        notes: event.notes || "", pendingLogistics: !timing.complete, alreadyDispatched: outstanding, alreadyConsumed: sent.consumed,
+        notes: event.notes || "", pendingLogistics: !timing.complete, alreadyDispatched: phaseOutstanding, alreadyConsumed: sent.consumed,
         preparationMinutes: consumable ? 0 : preparationMinutes,
         logisticsMinutes: Math.max(60, Number(event.logisticsMinutes || event.transferMinutes) || 60),
-        overdueDispatch: outstanding > 0 && occupiedEnd === Infinity,
+        overdueDispatch: phaseOutstanding > 0 && occupiedEnd === Infinity,
         planningStart: occupiedStart,
         planningEnd: Math.max(...chunks.filter((chunk) => chunk.quantity > 0).map((chunk) => chunk.end), occupiedStart) };
       if (!globalReservations.has(row.id)) globalReservations.set(row.id, []);
       globalReservations.get(row.id).push(reservation);
       if (!visible && !intersects) continue;
-      row.quantity += amount;
-      row.eventQuantities[event.id] = (Object.hasOwn(row.eventQuantities, event.id) ? row.eventQuantities[event.id] : 0) + amount;
+      if (!counted) { row.quantity += amount;
+        row.eventQuantities[event.id] = (Object.hasOwn(row.eventQuantities, event.id) ? row.eventQuantities[event.id] : 0) + amount; counted = true; }
       row.events.push(reservation); row.reservations.push(reservation);
       if (!timing.complete && !outstanding) { row.pendingLogistics = true; continue; }
       if (intersects) for (const chunk of chunks) {
         if (chunk.end >= from) row.intervals.push({ start: Math.max(occupiedStart, from), end: Math.min(chunk.end, to), quantity: chunk.quantity, reservation });
       }
+      }
     }
   }
-  const profileRows = [...rows.values()].map(row => ({ ...row, reservations: globalReservations.get(row.id) || [], capacity: row.warehouseInventoryId ? Math.max(0, Math.min(stock.get(row.warehouseInventoryId).maximum, stock.get(row.warehouseInventoryId).available + stock.get(row.warehouseInventoryId).credited)) : 0, eventQuantities: Object.fromEntries((globalReservations.get(row.id) || []).map(reservation => [reservation.eventId, reservation.quantity])) }));
+  const profileRows = [...rows.values()].map(row => ({ ...row, reservations: globalReservations.get(row.id) || [], capacity: row.warehouseInventoryId ? Math.max(0, Math.min(stock.get(row.warehouseInventoryId).maximum, stock.get(row.warehouseInventoryId).available + stock.get(row.warehouseInventoryId).credited)) : 0, eventQuantities: (globalReservations.get(row.id) || []).reduce((values, reservation) => {
+    values[reservation.eventId] = (values[reservation.eventId] || 0) + reservation.quantity; return values;
+  }, {}) }));
   options.kitPairProfiles = routeBundles.buildPairProfiles(activeEvents, profileRows);
   options.routePolicy = routePolicy.buildRoutePolicy(activeEvents, options.kitPairProfiles, options, {
     localTime, reservationStartAt: eventReservationStartAt, routeTiming: logisticsRouteTiming });

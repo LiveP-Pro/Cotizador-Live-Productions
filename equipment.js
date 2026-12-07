@@ -6607,6 +6607,7 @@ function cloneEquipmentEventForEditable(event, index = 0) {
     ...(event?.sourceCells ? {sourceCells:JSON.parse(JSON.stringify(event.sourceCells))} : {}),
     ...(event?.sourceImport ? {sourceImport:JSON.parse(JSON.stringify(event.sourceImport))} : {}),
     ...(event?.metadataCells ? {metadataCells:JSON.parse(JSON.stringify(event.metadataCells))} : {}),
+    ...(Array.isArray(event?.equipmentDeliveryPlan) ? {equipmentDeliveryPlan:JSON.parse(JSON.stringify(event.equipmentDeliveryPlan))} : {}),
     warehouseDispatchId: event?.warehouseDispatchId || "",
     place: event?.place || "",
     name: event?.name || "",
@@ -7977,6 +7978,11 @@ function initEquipmentPlannerBridge() {
           const helper=window.EquipmentDraftSubstitutions;
           if(typeof helper?.validatePatch!=='function')throw new Error('No se pudo revisar la sustitución. Actualice la página antes de aplicar.');
           Object.assign(fields,helper.validatePatch(currentDrafts.get(event.id)||event,patch,equipmentWarehouseInventoryState.records));
+        }
+        if(Object.hasOwn(patch,'equipmentDeliveryPlan')){
+          const helper=window.EquipmentDraftTransfers;
+          if(typeof helper?.validateDeliveryPlan!=='function')throw new Error('No se pudo revisar la entrega por etapas. Actualice la página.');
+          fields.equipmentDeliveryPlan=helper.validateDeliveryPlan({...currentDrafts.get(event.id),...fields},patch.equipmentDeliveryPlan,equipmentWarehouseInventoryState.records);
         }
         return {event,fields,clearLocation};
       });

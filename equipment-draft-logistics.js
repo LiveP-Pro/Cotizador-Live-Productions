@@ -29,8 +29,9 @@
   }
   function routeIdentity(route) {
     return { warehouseInventoryId: text(route.warehouseInventoryId), fromEventId: text(route.fromEventId), toEventId: text(route.toEventId),
-      quantity: Number(route.quantity), fromPlace: text(route.fromPlace), toPlace: text(route.toPlace),
-      departureAt: text(route.departureAt), setupAt: text(route.setupAt), travelMinutes: Number(route.travelMinutes), handlingMinutes: Number(route.handlingMinutes) };
+      ...(route.deliveryPhase === "event" ? {} : { quantity: Number(route.quantity) }), fromPlace: text(route.fromPlace), toPlace: text(route.toPlace),
+      departureAt: text(route.departureAt), setupAt: text(route.setupAt), travelMinutes: Number(route.travelMinutes), handlingMinutes: Number(route.handlingMinutes),
+      ...(route.deliveryPhase === "event" ? { deliveryPhase: "event", deliveryNeededAt: text(route.deliveryNeededAt) } : {}) };
   }
   function routeId(route) { return `draft-transfer-${fingerprint(routeIdentity(route))}`; }
   function independentSourceInstances(a, b) {
@@ -124,6 +125,7 @@
   function routeTransfer(candidate) {
     return { id: candidate.id, fromEventId: candidate.fromEventId, toEventId: candidate.toEventId,
       items: [{ warehouseInventoryId: candidate.warehouseInventoryId, quantity: candidate.quantity }],
+      ...(candidate.deliveryPhase === "event" ? { deliveryPhase: "event", deliveryNeededAt: candidate.deliveryNeededAt } : {}),
       ...(candidate.note ? { note: candidate.note } : {}), travelMinutes: candidate.travelMinutes, handlingMinutes: candidate.handlingMinutes, status: "confirmed", provisional: true };
   }
   function create(dependencies = {}) {
@@ -139,6 +141,10 @@
       if (!rawOptions || typeof rawOptions !== "object" || Array.isArray(rawOptions)) throw invalid("Las opciones del plan no son válidas.");
       const options = engine.normalizeEquipmentLogisticsOptions ? engine.normalizeEquipmentLogisticsOptions(rawOptions) : { ...rawOptions };
       let requestedIds = selectedIds(options.selectedTransferIds);
+      const deliveryAuthorizedTransferIds = selectedIds(options.deliveryAuthorizedTransferIds);
+      const deliveryAuthorizations = new Set(deliveryAuthorizedTransferIds);
+      const releasedDeliveryTransferIds = selectedIds(options.releasedDeliveryTransferIds);
+      const releasedDeliveries = new Set(releasedDeliveryTransferIds);
       if (options.transferEdits !== undefined && !Array.isArray(options.transferEdits)) throw invalid("Las cantidades editadas de trasiego deben ser una lista.");
       const transferEdits = new Map();
       for (const edit of options.transferEdits || []) {
@@ -158,7 +164,15 @@
         inventoryBlocks.set(text(entry.warehouseInventoryId), text(entry.reason));
       }
       const globalInventoryBlockReason = text(options.globalInventoryBlockReason);
-      const originalEvents = normalizeInput(events, inventory, engine);
+      const originalEvents = normalizeInput(events, inventory, engine).map(event => {
+        if (!Array.isArray(event.equipmentDeliveryPlan)) return event;
+        // Draft-generated phase allocations follow the accepted selection.
+        // Clearing a checkbox restores the assembly requirement. Manual plans
+        // and physically confirmed transfer allocations remain independent.
+        const equipmentDeliveryPlan = event.equipmentDeliveryPlan.filter(entry => actualTransfers.some(transfer => transfer.status !== "cancelled" && transfer.id === entry.transferId)
+          || entry.source !== "draft-transfer" && !releasedDeliveries.has(entry.transferId));
+        return { ...event, equipmentDeliveryPlan };
+      });
       const activeIds = new Set(originalEvents.map((event) => event.id));
       if (options.splitAuthorizedOrigins !== undefined && (!Array.isArray(options.splitAuthorizedOrigins)
           || options.splitAuthorizedOrigins.some((id) => typeof id !== "string" || !activeIds.has(id))
@@ -225,12 +239,16 @@
       for (const id of requestedIds) {
         const candidate = byCandidateId.get(id) || excludedByInventory.get(id);
         if (candidate && transferEdits.get(id)?.quantity === 0) continue;
-        const code = staleSelection ? "stale_snapshot" : excludedByInventory.has(id) ? "inventory_context_required" : !candidate ? "proposal_unavailable" : candidate.requiresManualReview ? "time_review_required" : "";
+        const code = staleSelection ? "stale_snapshot" : excludedByInventory.has(id) ? "inventory_context_required" : !candidate ? "proposal_unavailable" : candidate.requiresManualReview ? "time_review_required"
+          : candidate.requiresDeliveryConfirmation && !deliveryAuthorizations.has(id) ? "delivery_confirmation_required" : "";
         if (code) invalidSelections.push({ id, rowId: candidate?.rowId || "", warehouseInventoryId: candidate?.warehouseInventoryId || "", code,
           message: code === "stale_snapshot" ? "El inventario o los eventos cambiaron. Revise la lista actual y vuelva a aplicar la selección."
             : code === "inventory_context_required" ? candidate.inventoryReason
-              : code === "time_review_required" ? candidate.reasons[0] : "Esta propuesta ya no corresponde al inventario, cantidades u horarios actuales. Vuelva a generar el listado." });
+              : code === "time_review_required" ? candidate.reasons[0]
+                : code === "delivery_confirmation_required" ? "Confirme que esta cantidad puede llegar después del montaje y antes del inicio del evento; no se modificó la reserva ni la renta."
+                  : "Esta propuesta ya no corresponde al inventario, cantidades u horarios actuales. Vuelva a generar el listado." });
         else if ((transferEdits.get(id)?.quantity ?? candidate.defaultQuantity ?? candidate.quantity) > 0) selected.push({ ...candidate,
+          ...(candidate.deliveryPhase === "event" ? { requiresDeliveryConfirmation: false, deliveryConfirmed: true } : {}),
           quantity: transferEdits.get(id)?.quantity ?? candidate.defaultQuantity ?? candidate.quantity, note: transferEdits.get(id)?.note || "" });
       }
       // A manual alternative is valid, but silently spreading one truck kit
@@ -256,8 +274,22 @@
         }
         selected = selected.filter((entry) => !unauthorizedOrigins.has(entry.fromEventId));
       }
+      function deliveryEventsForSelection() {
+        return calculationEvents.map(event => {
+          const base = list(event.equipmentDeliveryPlan), covered = new Map();
+          for (const entry of base) covered.set(entry.warehouseInventoryId, (covered.get(entry.warehouseInventoryId) || 0) + Number(entry.quantity));
+          const late = selected.filter(candidate => candidate.toEventId === event.id && candidate.deliveryPhase === "event").flatMap(candidate => {
+            const existing = covered.get(candidate.warehouseInventoryId) || 0;
+            const reused = Math.min(existing, candidate.quantity); covered.set(candidate.warehouseInventoryId, existing - reused);
+            return candidate.quantity > reused ? [{ warehouseInventoryId: candidate.warehouseInventoryId, quantity: candidate.quantity - reused,
+              phase: "event", source: "draft-transfer", transferId: candidate.id }] : [];
+          });
+          if (!late.length) return event;
+          return { ...event, equipmentDeliveryPlan: [...list(event.equipmentDeliveryPlan), ...late] };
+        });
+      }
       function calculateSelection() {
-        return selected.length ? engine.calculateAvailability(calculationEvents, inventory, { ...calculationOptions,
+        return selected.length ? engine.calculateAvailability(deliveryEventsForSelection(), inventory, { ...calculationOptions,
           transfers: [...actualTransfers, ...selected.map(routeTransfer)] }) : baseline;
       }
       let scenario = calculateSelection();
@@ -274,6 +306,7 @@
       for (const candidate of candidates) {
         candidate.selected = appliedIds.has(candidate.id);
         candidate.selectedQuantity = selected.find((entry) => entry.id === candidate.id)?.quantity || 0;
+        if (candidate.selected && candidate.deliveryPhase === "event") { candidate.requiresDeliveryConfirmation = false; candidate.deliveryConfirmed = true; }
       }
       const unresolvedSelection = invalidSelections.some((entry) => !entry.rowId);
       const selectionProblemsByRow = new Map();
@@ -357,6 +390,9 @@
       }) : [];
 
       return { events: originalEvents, rows, candidates, selectedTransfers: selected.map((candidate) => ({ ...candidate, selected: true, transfer: routeTransfer(candidate) })),
+        eventDeliveryPlans: deliveryEventsForSelection().map(event => ({ eventId: event.id, equipmentDeliveryPlan: copy(list(event.equipmentDeliveryPlan)) })),
+        deliveryAuthorizedTransferIds: selected.filter(candidate => candidate.deliveryPhase === "event" && deliveryAuthorizations.has(candidate.id)).map(candidate => candidate.id),
+        releasedDeliveryTransferIds,
         routeBundles: bundles, preloadsApplied: false,
         routePolicy: copy(baseline.logistics?.routePolicy || {}), operationalCalendar: copy(baseline.logistics?.routePolicy?.operationalCalendar || []),
         splitAuthorizedOrigins,

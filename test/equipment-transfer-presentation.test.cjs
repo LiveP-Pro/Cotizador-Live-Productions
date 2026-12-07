@@ -123,7 +123,7 @@ test("el mismo helper funciona en navegador sin requerir el motor ni modificar f
 test("HTML de trasiego omite resúmenes y apéndices, conserva el máster y escapa las etiquetas", async () => {
   const input = fixture(), before = clone(input), model = report(input), source = clone(model.sourceCells);
   const markup = Reporting.renderEquipmentPlanningReportHtml(model, "transfer");
-  assert.match(markup, /6 eventos analizados/); assert.match(markup, /Coincidencia de equipo: <strong>80%/);
+  assert.match(markup, /6 eventos analizados/); assert.match(markup, /Coincidencia del origen: <strong>80%/);
   assert.match(markup, /jueves 26\/11\/2026/); assert.match(markup, /viernes 27\/11\/2026/);
   assert.match(markup, /Equipo que se utilizará/); assert.match(markup, /Equipo que no se utilizará en el destino/);
   assert.match(markup, /Destino &lt;script&gt;alert\(&quot;x&quot;\)&lt;\/script&gt;/);

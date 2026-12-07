@@ -11,6 +11,9 @@ function localDate(value, localTime) {
   return Number.isFinite(at) ? new Date(at - 6 * 3600000).toISOString().slice(0, 10) : "";
 }
 function neededAt(event) { if (text(event.operationalNeededAt)) return event.operationalNeededAt; return event.setupApplies === false ? event.startAt || event.equipmentOutAt || "" : event.setupAt || event.equipmentOutAt || ""; }
+function deliveryEvent(event, phase) {
+  return phase === "event" ? { ...event, deliveryPhase: "event", operationalNeededAt: event.startAt || "", setupAt: event.startAt || "", equipmentOutAt: "" } : event;
+}
 function releasedAt(event, localTime) {
   const end = localTime(event.endAt), teardown = localTime(event.teardownAt);
   return Number.isFinite(end) ? Number.isFinite(teardown) && teardown > end ? event.teardownAt : event.endAt : "";
@@ -25,7 +28,8 @@ function calendarPair(from, to, localTime) {
   const fromDate = localDate(fromOperationalAt, localTime), toDate = localDate(toAt, localTime);
   const difference = fromDate && toDate ? (Date.parse(`${toDate}T00:00Z`) - Date.parse(`${fromDate}T00:00Z`)) / DAY : null;
   const allowed = difference === 1;
-  return { fromEventId: from.id, toEventId: to.id, fromDate, toDate, fromOperation: "release", toOperation: to.setupApplies === false ? "event" : "setup",
+  return { fromEventId: from.id, toEventId: to.id, fromDate, toDate, fromOperation: "release", toOperation: to.deliveryPhase === "event" || to.setupApplies === false ? "event" : "setup",
+    ...(to.deliveryPhase === "event" ? { deliveryPhase: "event", deliveryNeededAt: to.startAt || "" } : {}),
     fromAt, fromOperationalAt, releaseDate: localDate(fromAt, localTime), toAt, dayDifference: difference, allowed,
     reason: difference === null ? "Falta la fecha del evento de origen o del montaje de destino."
       : allowed ? "Traslado al día consecutivo, incluyendo el montaje en su fecha real."
@@ -201,8 +205,9 @@ function buildRoutePolicy(events, profiles, options, { localTime, reservationSta
   }
   const pairs = [];
   for (const profile of profiles.values()) {
-    const pair = calendarPair(profile.from, profile.to, localTime);
-    const timing = routeTiming(profile.from, profile.to, options);
+    const destination = deliveryEvent(profile.to, profile.deliveryPhase);
+    const pair = calendarPair(profile.from, destination, localTime);
+    const timing = routeTiming(profile.from, destination, options);
     const transferableVector = {}, reuseVector = {}, confirmedIncomingVector = {};
     const fixedQuantity = (id, predicate) => (options.transfers || []).filter(transfer => transfer.status !== "cancelled" && predicate(transfer))
       .reduce((sum, transfer) => sum + (transfer.items || []).filter(line => line.warehouseInventoryId === id).reduce((total, line) => total + Math.max(0, Number(line.quantity) || 0), 0), 0);
@@ -221,17 +226,22 @@ function buildRoutePolicy(events, profiles, options, { localTime, reservationSta
         physicallyAvailableToSource(profile, id, { localTime, reservationStartAt, events, options })));
       if (amount > eps) transferableVector[id] = amount;
     }
-    const ready = pair.allowed && timing.feasible && !timing.requiresTimeConfirmation
-      && [profile.from, profile.to].every(event => [reservationStartAt(event), event.startAt, event.endAt, event.equipmentInAt].every(value => Number.isFinite(localTime(value))))
+    const ready = !profile.deliveryPreviewOnly && pair.allowed && timing.feasible && !timing.requiresTimeConfirmation
+      && [profile.from, destination].every(event => [reservationStartAt(event), event.startAt, event.endAt, event.equipmentInAt].every(value => Number.isFinite(localTime(value))))
       && Object.entries(profile.transferableVector || profile.sharedVector).some(([id, quantity]) => quantity > eps && (reuseVector[id] || 0) > eps);
-    pairs.push({ ...pair, reservationDeadline: reservationStartAt(profile.to), ready, timing,
+    const candidatePair = { ...pair, reservationDeadline: reservationStartAt(destination), ready, timing,
+      ...(profile.deliveryPhase === "event" ? { deliveryPhase: "event", deliveryNeededAt: profile.to.startAt,
+        requiresDeliveryConfirmation: Boolean(profile.deliveryPreviewOnly) } : {}),
       sharedVector: profile.sharedVector, transferableVector, reuseVector, additionalVector: profile.additionalVector,
       sourceVector: profile.sourceVector, destinationVector: profile.destinationVector, unusedSourceVector: profile.unusedSourceVector, confirmedIncomingVector,
       sourceCoverage: profile.sourceCoverage, destinationCoverage: profile.destinationCoverage,
       sharedReferences: profile.sharedReferences, sourceReferences: profile.sourceReferences,
       sourceReferenceCoverage: profile.sourceReferenceCoverage,
       sourceCoverageByReference: profile.sourceCoverageByReference,
-      measureLabel: "Coincidencia por referencia: cantidad compartida / cantidad del origen; las referencias distintas no se ponderan como piezas equivalentes." });
+      measureLabel: "Coincidencia por referencia: cantidad compartida / cantidad del origen; las referencias distintas no se ponderan como piezas equivalentes." };
+    const prior = pairs.findIndex(entry => entry.fromEventId === pair.fromEventId && entry.toEventId === pair.toEventId);
+    if (prior < 0) pairs.push(candidatePair);
+    else if (candidatePair.allowed && !pairs[prior].allowed) pairs[prior] = candidatePair;
   }
   const primaryDestinations = []; const ambiguousOrigins = [];
   for (const event of events) {
@@ -272,4 +282,4 @@ function buildRoutePolicy(events, profiles, options, { localTime, reservationSta
     operations: operations.sort((a, b) => localTime(a.at) - localTime(b.at) || a.eventId.localeCompare(b.eventId) || a.kind.localeCompare(b.kind)) })),
     pairs, primaryDestinations, ambiguousOrigins, exceptions, ...incoming };
 }
-module.exports = { buildRoutePolicy, calendarPair, localDate, neededAt, releasedAt, better, sameVector, pairId, buildOriginComparisons };
+module.exports = { buildRoutePolicy, calendarPair, localDate, neededAt, releasedAt, deliveryEvent, better, sameVector, pairId, buildOriginComparisons };
