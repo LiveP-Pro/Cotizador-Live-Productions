@@ -166,12 +166,25 @@ function directive(cells, kind) {
 // This rule applies only to service interpretation, never the shared event rows.
 function plainServiceHeading(value) {
   const text = key(value);
+  if (/^cuadros?(?: de)? (?:montaje|equipos?|servicios?)(?:\s*[-–—:#]?\s*\d+)?$/.test(text)) return "caption";
   if (/^equipos? (?:a llevar|requeridos?|necesarios?)(?:\s*[-–—:]\s*[^\r\n]+)?$/.test(text)) return "caption";
   if (/^(?:equipos?|material(?:es)?|elementos?) de (?:limpieza|proteccion(?: personal)?|seguridad(?: industrial)?|proteccion y seguridad(?: industrial)?)$/.test(text)) return "category";
   return "";
 }
 
-function splitTitledExplicitTables(rows) {
+function serviceTitleCandidate(cells) {
+  const visible = cells.filter((cell) => clean(cell.value) !== "");
+  const declared = directive(visible, "service");
+  if (declared) return { name: declared, cells: visible, declared: true };
+  if (visible.length !== 1 || typeof visible[0].value !== "string") return null;
+  const value = clean(visible[0].value), normalized = key(value);
+  if (!value || quantity(value) !== null || field(value) || plainServiceHeading(value)
+    || /^(?:audio|sonido|iluminacion|luces|estructuras?|efectos especiales|cables?|conexiones|consumibles|insumos|herramientas?|consolas?|microfonos?|energia|electricidad)$/.test(normalized)
+    || /^(?:nota|notas|observacion|observaciones|comentario|comentarios|fecha|hora|cliente|ubicacion|lugar|evento|montaje|desmontaje|regreso)\s*:/i.test(normalized)) return null;
+  return { name: value, cells: visible, declared: false };
+}
+
+function splitTitledExplicitTables(rows, { serviceLayouts = false } = {}) {
   for (const headerRow of rows) {
     if (headerRow.cells.some((cell) => quantity(cell.value) !== null)) continue;
     const primary = headerRow.cells.filter((cell) => ["description", "quantity"].includes(field(cell.value)));
@@ -191,7 +204,8 @@ function splitTitledExplicitTables(rows) {
       return names.every((cells) => cells.length === 1 && typeof cells[0].value === "string"
         && clean(cells[0].value) && quantity(cells[0].value) === null && !field(cells[0].value)
         && !/^(?:nota|notas|observacion|observaciones|comentario)\s*:/i.test(key(cells[0].value)))
-        && new Set(names.map((cells) => key(cells[0].value))).size === pairs.length;
+        && (new Set(names.map((cells) => key(cells[0].value))).size === pairs.length
+          || serviceLayouts && names.every((cells) => plainServiceHeading(cells[0].value) === "caption"));
     });
     if (!titles) continue;
     return starts.flatMap((column, index) => rows.flatMap((row) => {
@@ -205,7 +219,7 @@ function splitTitledExplicitTables(rows) {
   return null;
 }
 
-function splitVerticalExcelTables(sourceRows) {
+function splitVerticalExcelTables(sourceRows, { serviceLayouts = false } = {}) {
   const grouped = new Map();
   for (const row of sourceRows) {
     if (!grouped.has(row.sourceGroupId)) grouped.set(row.sourceGroupId, []);
@@ -217,7 +231,7 @@ function splitVerticalExcelTables(sourceRows) {
     const firstDeclared = rows.findIndex((row) => row.inferredServiceTitle
       || !row.cells.some((cell) => quantity(cell.value) !== null) && directive(row.cells, "service"));
     const preambleEnd = firstDeclared > 0 && (firstData < 0 || firstDeclared < firstData) ? firstDeclared : 0;
-    return rows.map((row, index) => {
+    const segmented = rows.map((row, index) => {
       const cells = row.cells;
       const numeric = cells.some((cell) => quantity(cell.value) !== null);
       const declared = !numeric && directive(cells, "service");
@@ -228,20 +242,60 @@ function splitVerticalExcelTables(sourceRows) {
       const blankBefore = previous && cells[0].row > Math.max(...previous.cells.map((cell) => cell.row)) + 1;
       const plainTitle = !declared && !numeric && single && typeof single.value === "string"
         && clean(single.value) && !field(single.value) && !directive(row.cells, "category")
+        && (!serviceLayouts || !plainServiceHeading(single.value))
         && !/^(?:nota|notas|observacion|observaciones|comentario)\s*:/i.test(key(single.value))
         && ((index === 0 && !dataSeen && !preambleEnd)
           || nextHeader && !nextHeader.duplicates.length && ((!dataSeen && !hasTitle) || dataSeen && blankBefore));
-      if ((declared || plainTitle || row.inferredServiceTitle) && dataSeen) { segment += 1; dataSeen = false; }
-      if (declared || plainTitle || row.inferredServiceTitle) hasTitle = true;
+      const caption = serviceLayouts && single && plainServiceHeading(single.value) === "caption";
+      const inferredTitle = row.inferredServiceTitle && (!serviceLayouts || !plainServiceHeading(row.inferredServiceTitle));
+      if ((declared || plainTitle || inferredTitle || caption) && dataSeen) { segment += 1; dataSeen = false; hasTitle = false; }
+      if (declared || plainTitle || inferredTitle) hasTitle = true;
       if (numeric) dataSeen = true;
       return { ...row, sourceGroupId: `${row.sourceGroupId}:table:${segment}`,
         ...(index < preambleEnd ? { inferredPreamble: true } : {}),
         ...(plainTitle ? { inferredServiceTitle: clean(single.value) } : {}) };
     });
+    if (!serviceLayouts) return segmented;
+    const blocks = new Map();
+    for (const row of segmented) {
+      if (!blocks.has(row.sourceGroupId)) blocks.set(row.sourceGroupId, []);
+      blocks.get(row.sourceGroupId).push(row);
+    }
+    return [...blocks.values()].flatMap((block) => identifyServicePrefix(block));
   });
 }
 
-function inferExcelLayouts(sourceRows) {
+// A generic printed caption must never become the service identity or hide a
+// real name between that caption and the equipment. Only the service importer
+// uses these annotations; shared event reading keeps its original boundaries.
+function identifyServicePrefix(block) {
+  const firstItem = block.findIndex((row) => {
+    const cells = row.columns || row.cells;
+    return cells.some((cell) => quantity(cell.value) !== null)
+      && cells.some((cell) => quantity(cell.value) === null && clean(cell.value) !== "");
+  });
+  const prefix = firstItem < 0 ? block : block.slice(0, firstItem);
+  const candidates = prefix.flatMap((row) => {
+    const candidate = serviceTitleCandidate(row.columns || row.cells);
+    return candidate ? [{ row, ...candidate }] : [];
+  });
+  const declared = candidates.filter((candidate) => candidate.declared);
+  const inferred = candidates.filter((candidate) => candidate.row.inferredServiceTitle
+    && !plainServiceHeading(candidate.row.inferredServiceTitle));
+  const chosen = declared.at(-1) || inferred[0] || candidates[0];
+  if (!chosen) return block;
+  const chosenIndex = block.indexOf(chosen.row);
+  return block.map((row) => {
+    if (!prefix.includes(row)) return row;
+    const result = { ...row };
+    if (row === chosen.row) { result.inferredServiceTitle = chosen.name; delete result.inferredPreamble; }
+    else if (block.indexOf(row) < chosenIndex) { delete result.inferredServiceTitle; result.inferredPreamble = true; }
+    else if (plainServiceHeading(result.inferredServiceTitle) === "caption") delete result.inferredServiceTitle;
+    return result;
+  });
+}
+
+function inferExcelLayouts(sourceRows, { serviceLayouts = false } = {}) {
   const sheets = new Map();
   for (const row of sourceRows) {
     if (!sheets.has(row.location)) sheets.set(row.location, []);
@@ -251,8 +305,8 @@ function inferExcelLayouts(sourceRows) {
     // Explicit columns always take precedence. Repeated or competing headers
     // remain unresolved rather than reinterpreting a quantity as another field.
     const declaredHeaders = rows.some((row) => detectHeader(row.cells));
-    const explicitParallel = declaredHeaders ? splitTitledExplicitTables(rows) : null;
-    if (explicitParallel) return splitVerticalExcelTables(explicitParallel);
+    const explicitParallel = declaredHeaders ? splitTitledExplicitTables(rows, { serviceLayouts }) : null;
+    if (explicitParallel) return splitVerticalExcelTables(explicitParallel, { serviceLayouts });
     const pairs = new Map();
     for (const row of rows) {
       const byColumn = new Map(row.cells.map((cell) => [cell.column, cell]));
@@ -269,17 +323,24 @@ function inferExcelLayouts(sourceRows) {
         && clean(cell.value) && quantity(cell.value) === null && !field(cell.value) && !isNote(cell.value)))
       .map(([column]) => column).sort((a, b) => a - b);
     if (declaredHeaders && (starts.length < 2 || starts.some((column) => !rows.some((row) =>
-      row.cells.some((cell) => cell.column === column && field(cell.value) === "quantity"))))) return splitVerticalExcelTables(rows);
-    if (starts.length !== pairs.size) return splitVerticalExcelTables(rows);
-    if (!starts.length || starts[0] !== Math.min(...rows.flatMap((row) => row.cells.map((cell) => cell.column)))) return splitVerticalExcelTables(rows);
-    const titles = starts.map((column) => rows.find((row) => row.order < pairs.get(column)[0].order
+      row.cells.some((cell) => cell.column === column && field(cell.value) === "quantity"))))) return splitVerticalExcelTables(rows, { serviceLayouts });
+    if (starts.length !== pairs.size) return splitVerticalExcelTables(rows, { serviceLayouts });
+    if (!starts.length || starts[0] !== Math.min(...rows.flatMap((row) => row.cells.map((cell) => cell.column)))) return splitVerticalExcelTables(rows, { serviceLayouts });
+    let titles = starts.map((column) => rows.find((row) => row.order < pairs.get(column)[0].order
       && row.cells.some((cell) => cell.column === column && typeof cell.value === "string"
         && clean(cell.value) && quantity(cell.value) === null && !field(cell.value) && !isNote(cell.value))));
+    if (serviceLayouts && starts.length > 1) {
+      const sharedTitle = rows.filter((row) => starts.every((column) => row.order < pairs.get(column)[0].order)).findLast((row) => {
+        const candidates = starts.map((column, index) => serviceTitleCandidate(row.cells.filter((cell) => cell.column >= column && cell.column < (starts[index + 1] ?? Infinity))));
+        return candidates.every(Boolean) && new Set(candidates.map((candidate) => key(candidate.name))).size === starts.length;
+      });
+      if (sharedTitle) titles = starts.map(() => sharedTitle);
+    }
     // Parallel blocks need a distinct, explicit title at the same source row.
     // Without that evidence they may be extra numeric/text columns of one table.
     if (starts.length > 1 && (starts.some((column, index) => index && column <= starts[index - 1] + 1)
-      || titles.some((row) => !row || row.order !== rows[0].order)
-      || new Set(titles.map((row, index) => key(row?.cells.find((cell) => cell.column === starts[index])?.value))).size !== starts.length)) return splitVerticalExcelTables(rows);
+      || titles.some((row) => !row || row.order !== titles[0].order || !serviceLayouts && row.order !== rows[0].order)
+      || new Set(titles.map((row, index) => key(row?.cells.find((cell) => cell.column === starts[index])?.value))).size !== starts.length)) return splitVerticalExcelTables(rows, { serviceLayouts });
     return splitVerticalExcelTables(starts.flatMap((column, index) => {
       const end = starts[index + 1] ?? Infinity;
       const firstDataOrder = pairs.get(column)[0].order;
@@ -295,7 +356,7 @@ function inferExcelLayouts(sourceRows) {
           sourceGroupId: `${row.sourceGroupId}:block:${index + 1}` } : {}),
           inferredHeading, inferredTable: { inferred: true, columns: { quantity: column, description: column + 1 }, labels: {} } }];
       });
-    }));
+    }), { serviceLayouts });
   });
 }
 
@@ -330,7 +391,8 @@ function inferPdfServiceLayouts(sourceRows, documentLines = []) {
         const names = starts.map((start, index) => physicalColumns(row).filter((cell) => cell.column >= start && cell.column < (starts[index + 1] ?? Infinity)));
         return names.every((cells) => cells.length === 1 && clean(cells[0].value) && quantity(cells[0].value) === null
           && !field(cells[0].value) && !/^(?:nota|notas|observacion|observaciones|comentario)\s*:/i.test(key(cells[0].value)))
-          && new Set(names.map((cells) => key(cells[0].value))).size === pairs.length;
+          && (new Set(names.map((cells) => key(cells[0].value))).size === pairs.length
+            || names.every((cells) => plainServiceHeading(cells[0].value) === "caption"));
       });
       if (!title) continue;
       const names = starts.map((start, index) => physicalColumns(title).find((cell) => cell.column >= start && cell.column < (starts[index + 1] ?? Infinity))?.value);
@@ -381,8 +443,8 @@ function inferPdfServiceLayouts(sourceRows, documentLines = []) {
       following[index] = upcoming;
       if (!group[index].referenceOnly) upcoming = group[index];
     }
-    let segment = 1, dataSeen = false, titleName = "", previous = null;
-    return group.map((row, index) => {
+    let segment = 1, dataSeen = false, titleName = "", previous = null, lastDataPage = null;
+    const segmented = group.map((row, index) => {
       if (row.referenceOnly) return { ...row, sourceGroupId: `${groupId}:table:${segment}` };
       const cells = row.columns || row.cells;
       const numeric = cells.some((cell) => quantity(cell.value) !== null);
@@ -392,20 +454,31 @@ function inferPdfServiceLayouts(sourceRows, documentLines = []) {
       const nextHeader = next && detectHeader(next.columns || next.cells);
       const samePage = previous?.cells[0]?.page === row.cells[0]?.page;
       const gap = samePage ? previous.cells[0].y - row.cells[0].y : Infinity;
+      const previousCells = previous && (previous.columns || previous.cells);
+      const previousCaption = previousCells?.length === 1 && plainServiceHeading(previousCells[0].value) === "caption";
       previous = row;
       const plain = !declared && !numeric && single && clean(single.value) && !field(single.value) && !directive(cells, "category")
+        && !plainServiceHeading(single.value)
         && !/^(?:nota|notas|observacion|observaciones|comentario)\s*:/i.test(key(single.value))
         && nextHeader && !nextHeader.duplicates.length
-        && (!dataSeen && !titleName || dataSeen && gap >= 30);
+        && (!dataSeen && !titleName || dataSeen && gap >= 30 || previousCaption);
       const name = declared || row.inferredServiceTitle || (plain ? clean(single.value) : "");
+      const caption = single && plainServiceHeading(single.value) === "caption";
       // A repeated page title is continuation, not another service demand.
-      const startsTable = name && dataSeen && (declared || samePage || key(name) !== key(titleName));
+      const sameDataPage = lastDataPage === row.cells[0]?.page;
+      const startsTable = (name || caption) && dataSeen && (declared || sameDataPage || name && key(name) !== key(titleName));
       if (startsTable) { segment++; dataSeen = false; }
       if (name) titleName = name;
-      if (numeric) dataSeen = true;
+      if (numeric) { dataSeen = true; lastDataPage = row.cells[0]?.page; }
       return { ...row, sourceGroupId: `${groupId}:table:${segment}`,
         ...(plain ? { inferredServiceTitle: clean(single.value) } : {}) };
     });
+    const blocks = new Map();
+    for (const row of segmented) {
+      if (!blocks.has(row.sourceGroupId)) blocks.set(row.sourceGroupId, []);
+      blocks.get(row.sourceGroupId).push(row);
+    }
+    return [...blocks.values()].flatMap((block) => identifyServicePrefix(block));
   });
 }
 
@@ -509,6 +582,7 @@ function buildServices(sourceRows, warnings, blockers, { preserveExcelDescriptio
     const serviceName = directiveAllowed ? directive(cells, "service") || sourceRow.inferredServiceTitle : "";
     if (serviceName) {
       ensureService(serviceName);
+      if (!service.nameSourceRefs) service.nameSourceRefs = sourceRow.cells.map((cell) => cell.ref);
       flushPending();
       append(sourceRow, "heading", cells.map((cell) => String(cell.value ?? "")).join(" | "), null, { headingKind: "service" });
       continue;
@@ -590,7 +664,37 @@ function buildServices(sourceRows, warnings, blockers, { preserveExcelDescriptio
   return services;
 }
 
-async function readExcel(buffer, { preserveCellNotes = false, selectedSheets, excludeInventorySheets = false } = {}) {
+function assignServiceIdentities(services, warnings) {
+  const perSheet = new Map();
+  for (const service of services) {
+    if (service.sourceSheet) perSheet.set(service.sourceSheet, (perSheet.get(service.sourceSheet) || 0) + 1);
+  }
+  for (const [index, service] of services.entries()) {
+    const originalRows = service.mainSections.flatMap((section) => section.rows || []);
+    const caption = originalRows.flatMap((row) => row.cells || []).find((cell) => plainServiceHeading(cell.value) === "caption");
+    if (caption) service.sourceCaption = clean(caption.value);
+    const generic = plainServiceHeading(service.name) === "caption"
+      || !service.nameSourceRefs && caption
+      || !service.sourceSheet && /^(?:pagina|página|servicio importado)(?:\s+\d+)?$/i.test(service.name);
+    if (!generic) continue;
+    const sheetName = clean(service.sourceSheet);
+    const realSheetName = sheetName && perSheet.get(sheetName) === 1 && !plainServiceHeading(sheetName)
+      && !/^(?:hoja|sheet)\s*\d*$/i.test(sheetName);
+    if (realSheetName) {
+      service.name = sheetName;
+      service.sourceName = sheetName;
+      service.nameSource = "worksheet";
+      delete service.nameSourceRefs;
+      continue;
+    }
+    service.name = `${sheetName || "Documento"} · cuadro ${service.sourceTableIndex || index + 1}`;
+    service.nameNeedsReview = true;
+    service.nameReviewReason = "El cuadro solo tiene un encabezado genérico; escriba su nombre real antes de usarlo o guardarlo.";
+    warnings.push(`${service.name}: ${service.nameReviewReason}`);
+  }
+}
+
+async function readExcel(buffer, { preserveCellNotes = false, selectedSheets, excludeInventorySheets = false, serviceLayouts = false } = {}) {
   const workbook = await loadWorkbook(buffer, { preserveCellNotes });
   const worksheets = workbook.worksheets.map((sheet) => sheet.name);
   if (selectedSheets !== undefined && (!Array.isArray(selectedSheets) || !selectedSheets.length
@@ -631,7 +735,7 @@ async function readExcel(buffer, { preserveCellNotes = false, selectedSheets, ex
         sourceLocation: `Hoja «${sheet.name}», fila ${rowNumber}` });
     });
   }
-  const inferredRows = inferExcelLayouts(sourceRows);
+  const inferredRows = inferExcelLayouts(sourceRows, { serviceLayouts });
   if (inferredRows.length > LIMITS.rows) throw invalid("El Excel supera el límite de 10,000 filas de cuadros.");
   return { sourceCells, sourceRows: inferredRows, documentLines: [], blockers,
     worksheets, selectedSheets: selected, excludedSheets };
@@ -936,14 +1040,14 @@ function verifyServiceImport(preview) {
 }
 
 async function readSourceFile(buffer, { fileName = "servicios", mimeType = "", preserveCellNotes = false,
-  selectedSheets, excludeInventorySheets = false,enableOcr = false,ocrPage } = {}) {
+  selectedSheets, excludeInventorySheets = false,enableOcr = false,ocrPage, serviceLayouts = false } = {}) {
   if (!Buffer.isBuffer(buffer) && !(buffer instanceof Uint8Array)) throw invalid("No se recibió un archivo válido.");
   if (!buffer.length) throw invalid("El archivo está vacío.");
   if (buffer.length > LIMITS.fileBytes) throw invalid("El archivo supera el límite de 15 MB.");
   const format = /\.xlsx$/i.test(fileName) ? "xlsx" : /\.pdf$/i.test(fileName) ? "pdf"
     : mimeType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ? "xlsx" : mimeType === "application/pdf" ? "pdf" : "";
   if (!format) throw invalid("Use Excel .xlsx o PDF digital. Los archivos .xls deben guardarse como .xlsx.");
-  const data = format === "xlsx" ? await readExcel(buffer, { preserveCellNotes, selectedSheets, excludeInventorySheets }) : await readPdf(buffer,{enableOcr,ocrPage});
+  const data = format === "xlsx" ? await readExcel(buffer, { preserveCellNotes, selectedSheets, excludeInventorySheets, serviceLayouts }) : await readPdf(buffer,{enableOcr,ocrPage});
   if (!data.sourceCells.length) throw invalid("El archivo no contiene celdas o texto con información.");
   return { ...data, source: { fileName: String(fileName), format, mimeType: String(mimeType),
     sha256: crypto.createHash("sha256").update(buffer).digest("hex"), byteLength: buffer.length,
@@ -954,7 +1058,7 @@ async function readSourceFile(buffer, { fileName = "servicios", mimeType = "", p
 async function parseServiceFile(buffer, options = {}) {
   const data = await readSourceFile(buffer, { ...options,
     preserveCellNotes: options.preserveCellNotes !== false,
-    excludeInventorySheets: options.excludeInventorySheets === true });
+    excludeInventorySheets: options.excludeInventorySheets === true, serviceLayouts: true });
   const warnings = [];
   const repeatedPages = new Map((data.duplicatePages || []).map((entry) => [entry.page, entry.duplicateOf]));
   const sourceRows = data.source.format === "pdf" ? inferPdfServiceLayouts(data.sourceRows.map((row) => repeatedPages.has(row.cells[0]?.page)
@@ -967,6 +1071,7 @@ async function parseServiceFile(buffer, options = {}) {
     tableIndices.set(service.sourceSheet, index);
     service.sourceTableIndex = index;
   }
+  assignServiceIdentities(services, warnings);
   if (data.excludedSheets?.length) warnings.push(`Hojas no incluidas por la selección solicitada: ${data.excludedSheets.join(", ")}.`);
   if (data.source.ocrPages?.length) warnings.push("El PDF contiene páginas leídas mediante OCR. Compare visualmente todos los cuadros con el original antes de guardar; la comparación automática conserva el texto reconocido, no certifica la imagen original.");
   if (data.duplicatePages?.length) warnings.push(`Se conservaron ${data.duplicatePages.length} páginas idénticas como referencia del archivo, sin duplicar sus cuadros ni cantidades.`);

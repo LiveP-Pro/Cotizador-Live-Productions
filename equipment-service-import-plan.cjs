@@ -59,6 +59,8 @@ function build({ mode = "add_new", services, decisions, catalog, bookKey = "", s
   const chosen = new Map();
   for (const decision of decisions) {
     if (!Number.isInteger(decision?.index) || decision.index < 0 || decision.index >= services.length || chosen.has(decision.index)) throw new Error("La selección de cuadros no es válida.");
+    if (decision.addAsNew !== undefined && (typeof decision.addAsNew !== "boolean" || mode !== "replace_selected")) throw new Error("La opción de agregar sin sustituir debe ser una decisión válida de Sustituir cuadros.");
+    if (decision.addAsNew === true && text(decision.targetId)) throw new Error("No puede agregar un cuadro como nuevo y sustituir otro al mismo tiempo.");
     chosen.set(decision.index, decision);
   }
   const groups = new Map(list(catalog.groups).map(group => [String(group.id || slug(group.label)), { ...group, id: String(group.id || slug(group.label)) }]));
@@ -84,12 +86,12 @@ function build({ mode = "add_new", services, decisions, catalog, bookKey = "", s
     if (sourceSlugs.has(sourceSlug) && key(sourceSlugs.get(sourceSlug).name) !== key(name)) {
       block(`Los cuadros ${sourceSlugs.get(sourceSlug).index + 1} y ${index + 1} generan el mismo identificador en esa categoría. Distinga sus nombres antes de guardar; no se descartó ninguna celda.`);
     } else sourceSlugs.set(sourceSlug, { index, name });
-    const explicit = text(decision.targetId);
+    const explicit = text(decision.targetId), addAsNew = decision.addAsNew === true;
     const lineageMatches = current.filter(([, existing]) => existing.groupId === groupId && existing.importSource?.sourceHash === sourceHash && sourceHash
       && (list(service.sourceRefs).length && stable(existing.importSource?.sourceRefs || []) === stable(service.sourceRefs)
         || service.sourceSheet && Number.isInteger(service.sourceTableIndex)
           && existing.importSource?.sourceSheet === service.sourceSheet && existing.importSource?.sourceTableIndex === service.sourceTableIndex));
-    let matches = explicit ? current.filter(([id]) => id === explicit) : lineageMatches.length ? lineageMatches
+    let matches = addAsNew ? [] : explicit ? current.filter(([id]) => id === explicit) : lineageMatches.length ? lineageMatches
       : current.filter(([, existing]) => existing.groupId === groupId
         && (key(existing.name) === key(name) || key(existing.importSource?.sourceName) === key(service.name)
           || key(existing.name) === key(service.name)));
@@ -105,7 +107,10 @@ function build({ mode = "add_new", services, decisions, catalog, bookKey = "", s
       matches = [matches.find(([id]) => id === preferredId) || [...matches].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)[0]];
     }
     let status = "new", targetId = matches[0]?.[0] || "", kind = "add";
-    if (matches.length > 1) {
+    if (addAsNew && collision.length) {
+      status = "blocked"; kind = "blocked";
+      block(`El cuadro ${index + 1} se pidió agregar sin sustituir, pero su nombre ya existe en esa categoría. Elija otro nombre; no se sustituirá ni duplicará el cuadro actual.`);
+    } else if (matches.length > 1) {
       status = "ambiguous"; kind = "blocked"; targetId = "";
       block(`El cuadro ${index + 1} coincide con varios servicios. Elija explícitamente el servicio que desea sustituir.`);
     } else if (targetId) {
@@ -118,7 +123,7 @@ function build({ mode = "add_new", services, decisions, catalog, bookKey = "", s
       assigned.add(targetId);
     } else if (explicit) { status = "blocked"; kind = "blocked"; }
     let idBase = slug(name) || "servicio";
-    if (kind === "add") {
+    if (kind === "add" && !addAsNew) {
       const retired = Object.entries(catalog.retiredServices || {}).filter(([, existing]) => existing.bookKey === bookKey && bookKey
         && existing.groupId === groupId && key(existing.name) === key(service.name));
       if (retired.length > 1) {

@@ -316,10 +316,13 @@
       const equipment=items=>list(items).length?`<ul>${list(items).map(item=>`<li><strong>${esc(item.quantity)} ×</strong> <span>${esc(item.description)}</span>${item.note?`<small class="equipment-draft-item-note">${esc(item.note)}</small>`:''}</li>`).join('')}</ul>`:'<p>Ninguno.</p>';
       host.innerHTML=cards.length?`<p class="equipment-draft-pair-help">Se comparan todos los eventos del día siguiente, según su fecha de montaje. Marque los trasiegos que desea; elegir otro destino del mismo origen sustituye la elección anterior.</p>${cards.map((card,index)=>{
         const selected=cardIsSelected(card),selectable=card.status!=='confirmed'&&(card.selectable!==false||card.needsVerification||selected);
-        return `<article class="equipment-draft-recommendation ${card.needsVerification?'needs-review':''} ${selected?'is-selected':''}" data-draft-recommendation="${esc(card.id)}"><div class="equipment-draft-recommendation-heading"><label class="equipment-draft-pair-choice"><input type="checkbox" data-draft-pair="${index}" aria-label="Seleccionar trasiego ${esc(card.fromLabel)} a ${esc(card.toLabel)}" ${selected?'checked':''} ${workBusy||!selectable?'disabled':''}><span><span class="equipment-draft-pair-title">${esc(card.fromLabel)} · ${esc(card.fromDayLabel)}</span><span aria-hidden="true">→</span><span class="equipment-draft-pair-title">${esc(card.toLabel)} · ${esc(card.toDayLabel)}</span></span></label><strong class="equipment-draft-coincidence">${esc(card.percentageLabel)}${card.percentage===null?'':' de coincidencia'}</strong></div><div class="equipment-draft-pair-actions"><strong class="equipment-draft-pair-state">${card.status==='confirmed'?'Trasiego confirmado':selected?'Seleccionado':card.needsVerification?'Pendiente de verificar traslado':card.selectable===false?'Sin unidades propias disponibles':card.recommended?'Mayor coincidencia recomendada':'Alternativa disponible'}</strong><button type="button" data-draft-edit-pair="${index}" ${workBusy?'disabled':''}>Editar este trasiego</button><button type="button" data-draft-unused-pair="${index}" ${workBusy||typeof options.onDownload!=='function'?'disabled':''}>PDF de equipo no utilizado</button></div><p>${esc(card.recommendation)}</p>${card.needsVerification?`<p><button type="button" data-draft-review-recommendation="${index}" ${workBusy?'disabled':''}>Verificar y agregar este trasiego</button></p>`:''}<details class="equipment-draft-pair-equipment" ${selected||card.recommended?'open':''}><summary>Ver equipo del trasiego</summary><div class="equipment-draft-equipment-lists"><section><h4>Equipo que se utilizará</h4>${equipment(card.usedItems)}</section>${card.showUnusedItems===false?'':`<section><h4>Equipo que no se utilizará</h4>${card.unusedExplanation?`<p class="equipment-draft-additional-note">${esc(card.unusedExplanation)}</p>`:''}${equipment(card.unusedItems)}</section>`}${card.showAdditionalItems===false?'':`<section class="equipment-draft-additional"><h4>Equipo adicional para completar el evento</h4>${card.additionalExplanation?`<p class="equipment-draft-additional-note">${esc(card.additionalExplanation)}</p>`:''}${equipment(card.additionalItems)}</section>`}</div></details></article>`;
+        return `<article class="equipment-draft-recommendation ${card.needsVerification?'needs-review':''} ${selected?'is-selected':''}" data-draft-recommendation="${esc(card.id)}"><div class="equipment-draft-recommendation-heading"><label class="equipment-draft-pair-choice"><input type="checkbox" data-draft-pair="${index}" aria-label="Seleccionar trasiego ${esc(card.fromLabel)} a ${esc(card.toLabel)}" ${selected?'checked':''} ${workBusy||!selectable?'disabled':''}><span><span class="equipment-draft-pair-title">${esc(card.fromLabel)} · ${esc(card.fromDayLabel)}</span><span aria-hidden="true">→</span><span class="equipment-draft-pair-title">${esc(card.toLabel)} · ${esc(card.toDayLabel)}</span></span></label><strong class="equipment-draft-coincidence">${esc(card.percentageLabel)}${card.percentage===null?'':' de coincidencia'}</strong></div><div class="equipment-draft-pair-actions"><strong class="equipment-draft-pair-state">${card.status==='confirmed'?'Trasiego confirmado':selected?'Seleccionado':card.needsVerification?'Pendiente de verificar traslado':card.selectable===false?'Sin unidades propias disponibles':card.recommended?'Mayor coincidencia recomendada':'Alternativa disponible'}</strong><button type="button" data-draft-edit-pair="${index}" ${workBusy?'disabled':''}>Editar este trasiego</button>${[['transfer','PDF de este trasiego'],['unused','PDF de equipo no utilizado'],['completion','PDF de equipo pendiente']].map(([mode,label])=>`<button type="button" data-draft-download="${mode}" data-draft-report-pair="${index}" ${workBusy||typeof options.onDownload!=='function'?'disabled':''}>${label}</button>`).join('')}</div><p>${esc(card.recommendation)}</p>${card.needsVerification?`<p><button type="button" data-draft-review-recommendation="${index}" ${workBusy?'disabled':''}>Verificar y agregar este trasiego</button></p>`:''}<details class="equipment-draft-pair-equipment" ${selected||card.recommended?'open':''}><summary>Ver equipo del trasiego</summary><div class="equipment-draft-equipment-lists"><section><h4>Equipo que se utilizará</h4>${equipment(card.usedItems)}</section>${card.showUnusedItems===false?'':`<section><h4>Equipo que no se utilizará</h4>${card.unusedExplanation?`<p class="equipment-draft-additional-note">${esc(card.unusedExplanation)}</p>`:''}${equipment(card.unusedItems)}</section>`}${card.showAdditionalItems===false?'':`<section class="equipment-draft-additional"><h4>Equipo adicional para completar el evento</h4>${card.additionalExplanation?`<p class="equipment-draft-additional-note">${esc(card.additionalExplanation)}</p>`:''}${equipment(card.additionalItems)}</section>`}</div></details></article>`;
       }).join('')}`:`<p>${esc(view.pendingMessage||'No hay un trasiego recomendado con los datos actuales.')}</p>`;
       host.querySelectorAll('[data-draft-pair]').forEach(input=>input.addEventListener('change',()=>togglePair(cards[Number(input.dataset.draftPair)])));
-      host.querySelectorAll('[data-draft-unused-pair]').forEach(button=>button.addEventListener('click',()=>downloadReport('unused',button,{fromEventId:cards[Number(button.dataset.draftUnusedPair)].fromEventId,toEventId:cards[Number(button.dataset.draftUnusedPair)].toEventId})));
+      host.querySelectorAll('[data-draft-download][data-draft-report-pair]').forEach(button=>button.addEventListener('click',()=>{
+        const card=cards[Number(button.dataset.draftReportPair)];
+        return downloadReport(button.dataset.draftDownload,button,{fromEventId:card.fromEventId,toEventId:card.toEventId});
+      }));
       host.querySelectorAll('[data-draft-edit-pair]').forEach(button=>button.addEventListener('click',()=>openPairEditor(cards[Number(button.dataset.draftEditPair)])));
       host.querySelectorAll('[data-draft-review-recommendation]').forEach(button=>button.addEventListener('click',()=>{
         if(workBusy||confirmation)return;
@@ -405,6 +408,7 @@
     }
     async function downloadReport(mode,button,reportPair=null) {
       if(!overlay||workBusy||confirmation||typeof options.onDownload!=='function')return;
+      if(!reportPair?.fromEventId||!reportPair?.toEventId){status('Elija el PDF del trasiego que desea descargar.',true);return;}
       const version=modalVersion;
       const current=()=>!!overlay&&version===modalVersion&&allowed()&&sourceKey()===openedSourceKey;
       if(!current()){status('Los eventos, el inventario o sus permisos cambiaron. Cierre y vuelva a abrir el trasiego antes de descargar.',true);return;}
@@ -414,7 +418,7 @@
       if(!current()){if(overlay&&version===modalVersion)status('El plan cambió durante el cálculo. Cierre y vuelva a abrir el trasiego antes de descargar.',true);return;}
       const request={...copy(bridge.range?.()||{}),events:copy(workEvents),selectedTransferIds:[...workIds],transferEdits:copy(workEdits),
         routeEstimates:estimates(workEstimates),splitAuthorizedOrigins:[...workSplitOrigins],reviewedOriginEventIds:[...workReviewedOrigins],
-        reportSnapshotId:workPlan.snapshotId,mode:mode==='unused'?'transfer':mode,...(mode==='unused'?{transferReportView:'unused',...(reportPair?{transferReportPair:copy(reportPair)}:{})}:{}),format:'pdf'};
+        reportSnapshotId:workPlan.snapshotId,mode:mode==='unused'?'transfer':mode,transferReportPair:copy(reportPair),...(mode==='unused'?{transferReportView:'unused'}:{}),format:'pdf'};
       const controller=typeof root.AbortController==='function'?new root.AbortController():null;
       workDownload=controller;setBusy(true);status(mode==='completion'?'Preparando el PDF de equipo pendiente…':mode==='unused'?'Preparando el PDF de equipo no utilizado…':'Preparando el PDF de trasiego…');
       try {
@@ -503,17 +507,34 @@
       const restore=async message=>{if(!overlay||version!==modalVersion)return false;workIds=before.ids;workEdits=before.edits;workSplitOrigins=before.splitOrigins;await recalculate(false);if(overlay&&version===modalVersion)status(message,true);return false;};
       if(!await recalculate(false))return replaceOrigins?restore('No se pudo cambiar el destino. Se conserva su selección anterior.'):false;
       if(!overlay||version!==modalVersion)return false;
+      const pair=(from,to)=>JSON.stringify([from,to]),selectedPairs=new Set(cards.map(card=>pair(card.fromEventId,card.toEventId))),remaining=new Map();
+      for(const row of list(workPlan.rows))for(const card of cards){
+        const id=JSON.stringify([card.toEventId,row.warehouseInventoryId]);
+        if(!remaining.has(id))remaining.set(id,Math.max(0,Number(row.eventQuantities?.[card.toEventId])||0));
+      }
+      // Replacing a pair replaces its old quantity. Every other accepted
+      // arrival, including confirmed agenda transfers, already occupies the
+      // destination demand and cannot be promised again by another origin.
+      const arrivals=[...list(workPlan.selectedTransfers).filter(route=>!selectedPairs.has(pair(route.fromEventId,route.toEventId))),...list(workPlan.actualTransfers)];
+      for(const route of arrivals)for(const item of Array.isArray(route.items)?route.items:[route]){
+        if(route.status==='cancelled')continue;
+        const id=JSON.stringify([route.toEventId,item.warehouseInventoryId]);
+        if(remaining.has(id))remaining.set(id,Math.max(0,remaining.get(id)-(Number(item.quantity)||0)));
+      }
       const chosen=[];
       for(const card of cards){
         const bundle=list(workPlan.routeBundles).find(entry=>entry.fromEventId===card.fromEventId&&entry.toEventId===card.toEventId&&entry.status==='ready');
         if(!bundle)return restore('La ruta propuesta todavía no es viable. Revise sus horarios y minutos de traslado en Editar trasiego. No se aplicó ningún cambio.');
         const shown=new Map(list(card.usedItems).map(item=>[item.warehouseInventoryId,Number(item.quantity)]));
         const routes=list(workPlan.candidates).filter(route=>route.fromEventId===card.fromEventId&&route.toEventId===card.toEventId&&!route.requiresManualReview&&editFor(route)?.quantity!==0);
-        const additions=routes.flatMap(route=>{
+        const additions=[];
+        for(const route of routes){
           const edited=editFor(route)?.quantity;
-          const amount=Math.min(Number(route.maxQuantity??route.quantity),shown.get(route.warehouseInventoryId)||0,edited===undefined?Infinity:Number(edited));
-          return amount>0?[{route,quantity:amount}]:[];
-        });
+          const id=JSON.stringify([route.toEventId,route.warehouseInventoryId]),pending=remaining.get(id)||0;
+          if(edited!==undefined&&Number(edited)>pending+1e-9)return restore(`La cantidad editada de ${route.description} supera el saldo pendiente (${pending}) de este destino. Revise esa cantidad; se conserva su selección anterior.`);
+          const amount=Math.min(Number(route.maxQuantity??route.quantity),shown.get(route.warehouseInventoryId)||0,edited===undefined?Infinity:Number(edited),pending);
+          if(amount>0){additions.push({route,quantity:amount});remaining.set(id,Math.max(0,pending-amount));}
+        }
         if(!additions.length)return restore('No hay unidades propias disponibles para aplicar la ruta propuesta. Revise las existencias y las demás reservas. No se aplicó ningún cambio.');
         chosen.push(...additions);
       }
@@ -581,11 +602,10 @@
       workEvents=currentEvents();if(!workEvents.length){options.onStatus?.('Cargue al menos un evento con equipo.');return;}
       workIds=[...committedIds];workEstimates=copy(committedEstimates);workEdits=copy(committedEdits);workSplitOrigins=[...committedSplitOrigins];openedSourceKey=sourceKey();lastFocus=doc.activeElement;
       workReviewedOrigins=new Set(reviewedOriginsFor(workEvents));initialDraftKey=draftKey();
-      overlay=doc.createElement('div');overlay.className='equipment-draft-overlay';overlay.innerHTML=`<section role="dialog" aria-modal="true" aria-labelledby="equipmentDraftTransferTitle" class="equipment-draft-dialog"><header><div><h2 id="equipmentDraftTransferTitle">Generar trasiego</h2></div><button type="button" data-draft-close aria-label="Cerrar sin aplicar">×</button></header><div class="equipment-draft-body"><p class="equipment-draft-event-count" data-draft-totals></p><div data-draft-routes></div><button type="button" data-draft-toggle-editor aria-expanded="false" aria-controls="equipmentDraftTransferEditor">Editar trasiego</button><div id="equipmentDraftTransferEditor" data-draft-editor hidden></div></div><footer><p role="status" aria-live="polite" data-draft-status></p><div><button type="button" data-draft-close>Cancelar</button><button type="button" data-draft-download="transfer" disabled>Descargar PDF de trasiego</button><button type="button" data-draft-download="completion" disabled>PDF de equipo pendiente</button><button type="button" data-draft-download="unused" disabled>PDF de equipo no utilizado</button><button type="button" data-draft-apply disabled>Guardar y aplicar trasiego</button></div></footer></section>`;
+      overlay=doc.createElement('div');overlay.className='equipment-draft-overlay';overlay.innerHTML=`<section role="dialog" aria-modal="true" aria-labelledby="equipmentDraftTransferTitle" class="equipment-draft-dialog"><header><div><h2 id="equipmentDraftTransferTitle">Generar trasiego</h2></div><button type="button" data-draft-close aria-label="Cerrar sin aplicar">×</button></header><div class="equipment-draft-body"><p class="equipment-draft-event-count" data-draft-totals></p><div data-draft-routes></div><button type="button" data-draft-toggle-editor aria-expanded="false" aria-controls="equipmentDraftTransferEditor">Editar trasiego</button><div id="equipmentDraftTransferEditor" data-draft-editor hidden></div></div><footer><p role="status" aria-live="polite" data-draft-status></p><div><button type="button" data-draft-close>Cancelar</button><button type="button" data-draft-apply disabled>Guardar y aplicar trasiego</button></div></footer></section>`;
       doc.body.append(overlay);
       overlay.querySelectorAll('[data-draft-close]').forEach(button=>button.addEventListener('click',close));
       overlay.querySelector('[data-draft-apply]').addEventListener('click',()=>apply());
-      overlay.querySelectorAll('[data-draft-download]').forEach(button=>button.addEventListener('click',()=>downloadReport(button.dataset.draftDownload,button)));
       overlay.querySelector('[data-draft-toggle-editor]').addEventListener('click',toggleEditor);
       overlay.addEventListener('keydown',event=>{
         if(event.key==='Escape'){event.preventDefault();if(confirmation)dismissConfirmation();else close();return;}

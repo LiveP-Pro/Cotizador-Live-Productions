@@ -38,7 +38,7 @@ function harness(options = {}) {
   } });
   context.window = context; context.confirm = () => { throw new Error("No native confirmation: custom Aceptar/Cancelar/X is required"); };
   vm.runInContext(fs.readFileSync(require.resolve("../../equipment-service-import.js"), "utf8"), context);
-  const instance = context.EquipmentServiceImport.init({ groups, baseVersion: "fresh-base", onSaved: result => saved.push(copy(result)), onUseOnce: options.useOnce });
+  const instance = context.EquipmentServiceImport.init({ groups, baseVersion: "fresh-base", existingServices: options.existingServices, onSaved: result => saved.push(copy(result)), onUseOnce: options.useOnce });
   const get = id => { const element = document.getElementById(id); assert.ok(element, id); return element; };
   const click = async id => { await get(id).emit("click"); await flush(); };
   return { instance, document, calls, saved, get, click, put: () => calls.filter(call => call.method === "PUT"), plans: () => calls.filter(call => call.url.endsWith("/plan")),

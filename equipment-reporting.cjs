@@ -222,9 +222,9 @@ function createEquipmentReportModel(payload, inventory, options = {}) {
   let transferReportPair;
   if (payload.transferReportPair !== undefined) {
     const pair = payload.transferReportPair;
-    if (transferReportView !== "unused" || !pair || typeof pair !== "object" || Array.isArray(pair)
+    if (!pair || typeof pair !== "object" || Array.isArray(pair)
       || [pair.fromEventId, pair.toEventId].some(id => typeof id !== "string" || !id.trim() || id.length > 240)
-      || pair.fromEventId === pair.toEventId) throw invalid("El trasiego solicitado para el reporte no es válido.");
+      || pair.fromEventId.trim() === pair.toEventId.trim()) throw invalid("El trasiego solicitado para el reporte no es válido.");
     transferReportPair = { fromEventId: pair.fromEventId.trim(), toEventId: pair.toEventId.trim() };
   }
   for (const field of ["from", "to"]) {
@@ -738,15 +738,25 @@ function renderTruckManifest(model) {
   const rows = truckManifestRows(model);
   return rows.length ? `<section class="truck-manifest"><h2>Preparar el camión para el siguiente evento</h2><p>Estas sugerencias agrupan equipo compatible y comparan ubicaciones y horarios. La distancia de coordenadas es en línea recta; el tiempo de viaje debe revisarse por carretera. La carga adicional se comprueba desde la salida del primer evento y no modifica sus cuadros, reservas, renta ni compra. Confirme la carga con bodega antes de salir.</p><div class="table-scroll">${reportTable(['Cargar / salir de', 'Para el evento', 'Acción', 'Equipo', 'Cantidad', 'Indicación', 'Cercanía'], rows)}</div></section>` : '';
 }
+function transferReportPresentation(model) {
+  const pair = model.transferReportPair;
+  // Always calculate against the whole plan first. Filtering the input events
+  // would erase other accepted allocations and invent available equipment.
+  const presentation = EquipmentTransferPresentation.build(model, undefined, { includeAlternatives: Boolean(pair) });
+  if (!pair) return presentation;
+  const cards = presentation.cards.filter(card => card.fromEventId === pair.fromEventId && card.toEventId === pair.toEventId);
+  if (!cards.length) throw invalid("El trasiego solicitado ya no es una ruta válida del plan actual. Vuelva a calcularlo antes de descargar.");
+  return { ...presentation, cards, pendingMessage: "", pairScoped: true };
+}
 function renderEquipmentTransferReportHtml(model) {
   if (model.transferReportView === "unused") return renderEquipmentUnusedTransferReportHtml(model);
-  const presentation = EquipmentTransferPresentation.build(model);
+  const presentation = transferReportPresentation(model);
   const itemsTable = (items, empty) => items.length
     ? reportTable(["Cantidad", "Equipo"], items.map(item => [item.quantity, item.note ? `${item.description} · ${item.note}` : item.description]), "transfer-items")
     : `<p class="empty">${html(empty)}</p>`;
   const completion = card => card.showAdditionalItems === false ? "" : `<section class="destination-completion"><h3>Equipo adicional para completar el evento</h3>${card.additionalExplanation ? `<p>${html(card.additionalExplanation)}</p>` : ""}${itemsTable(card.additionalItems || [], "No hace falta equipo adicional para este evento.")}</section>`;
   const unused = card => card.showUnusedItems === false ? "" : `<h3>Equipo que no se utilizará en el destino</h3>${list(card.unusedDestinations).length > 1 ? `<p>Saldo del origen después de los trasiegos hacia: ${html(card.unusedDestinations.join("; "))}.</p>` : ""}${itemsTable(card.unusedItems, "No queda equipo del origen fuera del trasiego mostrado.")}`;
-  const cards = presentation.cards.map(card => `<section class="transfer-card"><header><h2>${html(card.fromLabel)} → ${html(card.toLabel)}</h2><p class="days">${html(card.fromDayLabel)} → ${html(card.toDayLabel)}</p><p class="recommendation">${html(card.recommendation)}</p><p class="coincidence">Coincidencia de equipo: <strong>${html(card.percentageLabel)}</strong></p></header><h3>Equipo que se utilizará</h3>${itemsTable(card.usedItems, "No hay equipo asignado a este trasiego.")}${unused(card)}${completion(card)}</section>`).join("");
+  const cards = presentation.cards.map(card => `<section class="transfer-card"><header><h2>${html(card.fromLabel)} → ${html(card.toLabel)}</h2><p class="days">${html(card.fromDayLabel)} → ${html(card.toDayLabel)}</p><p class="recommendation">${html(card.recommendation)}</p><p class="coincidence">Coincidencia de equipo: <strong>${html(card.percentageLabel)}</strong></p></header><h3>Equipo que se utilizará</h3>${itemsTable(card.usedItems, "No hay equipo asignado a este trasiego.")}${presentation.pairScoped ? "" : unused(card) + completion(card)}</section>`).join("");
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Trasiego de equipo · Live Productions</title><style>
   @page{size:letter portrait;margin:14mm}*{box-sizing:border-box}body{margin:0;background:#fff;color:#172638;font:13px Arial,sans-serif;line-height:1.45}.equipment-pdf-document{max-width:1000px;padding:24px;margin:auto}.brand{font-size:11px;letter-spacing:2px;color:#52647a;font-weight:700}h1{font-size:26px;margin:8px 0}h2{font-size:19px;margin:0 0 6px}h3{font-size:14px;margin:18px 0 6px}.event-count{font-size:15px;color:#52647a}.transfer-card{margin:24px 0;padding:18px;border:1px solid #d9e2eb;border-radius:8px}.days{font-weight:700;margin:4px 0}.recommendation{margin:8px 0}.coincidence{font-size:15px;margin:8px 0}.pending{border-left:3px solid #b58b28;padding:9px 12px;background:#fff9ea}.empty{color:#52647a}table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0}thead{display:table-header-group}th,td{padding:8px;border-bottom:1px solid #d9e2eb;text-align:left;overflow-wrap:anywhere}th{background:#18324f;color:#fff}th:first-child{width:18%}.number{text-align:right}tr{break-inside:avoid}h2,h3{break-after:avoid}header{break-inside:avoid}@media(max-width:600px){.equipment-pdf-document{padding:14px}.transfer-card{padding:12px}h2{font-size:17px}}@media print{body{font-size:10px}.equipment-pdf-document{padding:0}.transfer-card{padding:12px;margin:18px 0;border-radius:0}h2{font-size:16px}th,td{padding:5px}}
   </style></head><body><main class="equipment-pdf-document"><div class="brand">LIVE PRODUCTIONS</div><h1>Trasiego de equipo</h1><p class="event-count">${presentation.eventCount} eventos analizados</p>${cards}${presentation.pendingMessage ? `<p class="pending">${html(presentation.pendingMessage)}</p>` : ""}</main></body></html>`;
@@ -757,17 +767,16 @@ function renderEquipmentUnusedTransferReportHtml(model) {
   // report. A route-specific download may show the exact reviewed alternative,
   // without making it a selection or granting any stock/rental credit.
   const pair = model.transferReportPair;
-  const presentation = EquipmentTransferPresentation.build(model, undefined, { includeAlternatives: Boolean(pair) });
-  const matches = pair ? presentation.cards.filter(card => card.fromEventId === pair.fromEventId && card.toEventId === pair.toEventId) : presentation.cards;
-  if (pair && !matches.length) throw invalid("El trasiego solicitado ya no es una ruta válida del plan actual. Vuelva a calcularlo antes de descargar.");
+  const presentation = transferReportPresentation(model);
+  const matches = presentation.cards;
   const origins = new Map();
   for (const card of matches) if (!origins.has(card.fromEventId)) origins.set(card.fromEventId, card);
   const cards = [...origins.values()].map(card => {
     // The presentation computes the balance from the current source vector
     // and edited quantities. Split routes share one balance for the origin;
     // equipment sent to another chosen destination is never listed twice.
-    const destinations = list(card.unusedDestinations).length ? card.unusedDestinations : [card.toLabel];
-    const conditional = card.unusedExplanation || (["recommended", "verify", "alternative"].includes(card.status) ? "Propuesta provisional: el saldo depende de que se realice este trasiego." : "");
+    const destinations = pair ? [card.toLabel] : list(card.unusedDestinations).length ? card.unusedDestinations : [card.toLabel];
+    const conditional = (pair && card.selected ? "Saldo del origen después de descontar todos sus trasiegos elegidos. El equipo enviado por otro tramo no se cuenta como sobrante." : card.unusedExplanation) || (["recommended", "verify", "alternative"].includes(card.status) ? "Propuesta provisional: el saldo depende de que se realice este trasiego." : "");
     const rows = list(card.unusedItems).filter(item => Number.isFinite(Number(item.quantity)) && Number(item.quantity) > 0)
       .map(item => `<tr><td class="number">${html(item.quantity)}</td><td>${html(item.description)}</td></tr>`).join("");
     const head = `<h2>${html(card.fromLabel)}</h2><p>${html(card.fromDayLabel)} → ${html(card.toDayLabel)}</p><p>Trasiego hacia: ${html(destinations.join("; "))}</p>`;
@@ -782,13 +791,13 @@ function renderEquipmentCompletionReportHtml(model) {
   // Use the same validated, consecutive-day routes shown in the transfer
   // dialog. The shared presentation subtracts all unique arrivals before it
   // exposes the destination's remaining demand, including edited quantities.
-  const presentation = EquipmentTransferPresentation.build(model);
-  const destinations = presentation.cards.filter(card => card.showAdditionalItems !== false);
+  const presentation = transferReportPresentation(model);
+  const destinations = presentation.cards.filter(card => presentation.pairScoped || card.showAdditionalItems !== false);
   const sections = destinations.map(card => {
     const origins = [...new Set(presentation.cards.filter(route => route.toEventId === card.toEventId)
       .map(route => `${route.fromLabel} · ${route.fromDayLabel}`))];
     const rows = list(card.additionalItems).map(item => [item.quantity, item.description]);
-    return `<section class="completion-card"><header><h2>${html(card.toLabel)}</h2><p class="days">${html(card.toDayLabel)}</p><p>Recibe equipo desde: ${html(origins.join("; "))}</p>${card.additionalExplanation ? `<p class="conditional">${html(card.additionalExplanation)}</p>` : ""}</header><h3>Equipo pendiente para completar este evento</h3>${rows.length ? reportTable(["Cantidad pendiente", "Equipo / insumo"], rows, "completion-items") : '<p class="empty">No hace falta equipo adicional para este evento.</p>'}</section>`;
+    return `<section class="completion-card"><header><h2>${html(presentation.pairScoped ? `${card.fromLabel} → ${card.toLabel}` : card.toLabel)}</h2><p class="days">${html(card.toDayLabel)}</p><p>${presentation.pairScoped ? "Saldo del destino después de este tramo y de los demás trasiegos seleccionados hacia el mismo evento." : `Recibe equipo desde: ${html(origins.join("; "))}`}</p>${card.additionalExplanation ? `<p class="conditional">${html(card.additionalExplanation)}</p>` : ""}</header><h3>Equipo pendiente para completar este evento</h3>${rows.length ? reportTable(["Cantidad pendiente", "Equipo / insumo"], rows, "completion-items") : '<p class="empty">No hace falta equipo adicional para este evento.</p>'}</section>`;
   }).join("");
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Equipo pendiente para completar el evento · Live Productions</title><style>
   @page{size:letter portrait;margin:14mm}*{box-sizing:border-box}body{margin:0;background:#fff;color:#172638;font:13px Arial,sans-serif;line-height:1.45}.equipment-pdf-document{max-width:1000px;padding:24px;margin:auto}.brand{font-size:11px;letter-spacing:2px;color:#52647a;font-weight:700}h1{font-size:25px;margin:8px 0}h2{font-size:19px;margin:0 0 6px}h3{font-size:14px;margin:18px 0 6px}.meta,.empty{color:#52647a}.completion-card{margin:24px 0;padding:18px;border:1px solid #d9e2eb;border-radius:8px}.days{font-weight:700;margin:4px 0}.conditional,.pending{border-left:3px solid #b58b28;padding:9px 12px;background:#fff9ea}table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0}thead{display:table-header-group}th,td{padding:8px;border-bottom:1px solid #d9e2eb;text-align:left;overflow-wrap:anywhere}th{background:#18324f;color:#fff}th:first-child{width:23%}.number{text-align:right}tr{break-inside:avoid}h2,h3{break-after:avoid}header{break-inside:avoid}@media(max-width:600px){.equipment-pdf-document{padding:14px}.completion-card{padding:12px}h2{font-size:17px}}@media print{body{font-size:10px}.equipment-pdf-document{padding:0}.completion-card{padding:12px;margin:18px 0;border-radius:0}h2{font-size:16px}th,td{padding:5px}}

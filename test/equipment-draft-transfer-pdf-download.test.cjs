@@ -38,15 +38,26 @@ function harness(options = {}) {
   const planner = context.EquipmentPlanner.create({ events: () => events, inventory: () => stock, range: () => ({ from: "2026-11-23", to: "2026-11-29" }),
     transferOptions: () => ({ routeEstimates: estimates }), updateEventDetails(patches) { updates.push(copy(patches)); },
     reportViewer: { open() { viewers.push("open"); }, close() {}, isOpen() { return false; } } });
+  let topTransferButton;
+  if (options.topTransfer) {
+    const host = document.createElement("div"); host.innerHTML = '<button data-planner-download="transfer">Ver reporte de trasiegos</button>'; document.body.append(host);
+    topTransferButton = host.querySelector("button"); planner.init();
+  }
   const get = selector => document.querySelector(".equipment-draft-overlay")?.querySelector(selector);
   const click = async selector => { assert.ok(get(selector), selector); await get(selector).emit("click"); await flush(); };
-  return { planner, get, click, api: () => api, requests, downloads, updates, responses, viewers, binary, events, stock,
+  return { planner, get, click, topTransferButton, api: () => api, requests, downloads, updates, responses, viewers, binary, events, stock,
     setPermission: value => { permission = value; }, unchanged: () => assert.equal(JSON.stringify({ events, stock }), before) };
 }
 
-test("el modal descarga ambos PDF con el borrador exacto, sin abrir vistas ni aplicar trasiegos", async () => {
+test("el acceso superior a reportes de trasiego abre las tarjetas individuales y no genera un documento combinado", async () => {
+  const h = harness({ topTransfer: true }); await h.topTransferButton.emit("click"); await flush();
+  assert.ok(h.get("[data-draft-routes]")); assert.ok(h.get('[data-draft-download="transfer"][data-draft-report-pair]'));
+  assert.ok(h.requests.every(request => request.body.mode === "plan")); assert.equal(h.downloads.length, 0); assert.equal(h.viewers.length, 0); h.unchanged();
+});
+
+test("cada tarjeta descarga sus PDF con el borrador global exacto, sin abrir vistas ni aplicar trasiegos", async () => {
   const h = harness(); await h.planner.openTransfers();
-  assert.match(h.get('[data-draft-download="transfer"]').textContent, /Descargar PDF de trasiego/);
+  assert.match(h.get('[data-draft-download="transfer"]').textContent, /PDF de este trasiego/);
   assert.match(h.get('[data-draft-download="completion"]').textContent, /PDF de equipo pendiente/);
   for (const mode of ["transfer", "completion"]) {
     await h.click(`[data-draft-download="${mode}"]`);
@@ -55,11 +66,13 @@ test("el modal descarga ambos PDF con el borrador exacto, sin abrir vistas ni ap
     assert.equal(calculated.body.mode, "plan"); assert.equal(request.init.credentials, "same-origin");
     for (const field of ["events", "selectedTransferIds", "transferEdits", "routeEstimates", "splitAuthorizedOrigins"])
       assert.deepEqual(request.body[field], calculated.body[field]);
+    assert.deepEqual(copy(request.body.transferReportPair), { fromEventId: "event-0", toEventId: "event-1" });
     assert.match(request.body.reportSnapshotId, /^draft-snapshot-/);
     assert.equal(request.body.selectedTransferIds.length, 2);
     assert.deepEqual(copy(h.api().selection().selectedTransferIds), []);
   }
-  assert.deepEqual(h.downloads, ["Trasiego-provisional.pdf", "Equipo-pendiente-provisional.pdf"]);
+  assert.equal(new Set(h.downloads).size, 2);
+  assert.ok(h.downloads.every(name => /\.pdf$/.test(name)));
   assert.deepEqual(h.viewers, []); assert.deepEqual(h.updates, []); h.unchanged();
   assert.match(h.get("[data-draft-status]").textContent, /No se aplicaron cambios/);
 });
@@ -176,24 +189,25 @@ test("los nombres de archivo inválidos o mal codificados usan un nombre PDF seg
 });
 
 
-test("PDF de sobrantes global y por par conserva el borrador y usa nombre distinto del trasiego", async () => {
+test("los tres PDF de cada par se descargan separados y el pie no ofrece reportes combinados", async () => {
   const h = harness(); await h.planner.openTransfers();
-  assert.match(h.get('[data-draft-download="unused"]').textContent, /PDF de equipo no utilizado/);
-  for (const selector of ['[data-draft-download="unused"]', '[data-draft-unused-pair="0"]']) {
-    h.responses.push(request => {
-      const result = Draft.analyze(request.body.events, h.stock, { now: Date.parse("2026-11-23T12:00:00Z"), routeEstimates: request.body.routeEstimates,
-        selectedTransferIds: request.body.selectedTransferIds, transferEdits: request.body.transferEdits });
-      h.responses.push(() => h.binary("%PDF-synthetic", "application/pdf", 'attachment; filename="Resumen-trasiego-provisional.pdf"'));
-      return { ok: true, status: 200, json: async () => result };
-    });
-    await h.click(selector);
-    const request=h.requests.at(-1).body;
-    assert.equal(request.mode,"transfer"); assert.equal(request.transferReportView,"unused"); assert.equal(request.format,"pdf");
-    assert.equal(request.selectedTransferIds.length,2);
-    if (selector.includes('unused-pair')) assert.deepEqual(Object.keys(request.transferReportPair).sort(),['fromEventId','toEventId']);
-    else assert.equal(request.transferReportPair,undefined);
-    assert.match(request.reportSnapshotId,/^draft-snapshot-/);
+  const overlay = h.get('.equipment-draft-dialog');
+  const cards = overlay.querySelectorAll('[data-draft-recommendation]');
+  assert.equal(cards.length, 2);
+  assert.equal(overlay.querySelector('footer').querySelectorAll('[data-draft-download]').length, 0);
+  for (let pair = 0; pair < cards.length; pair++) {
+    for (const mode of ['transfer', 'completion', 'unused']) {
+      await h.click(`[data-draft-download="${mode}"][data-draft-report-pair="${pair}"]`);
+      const request = h.requests.at(-1).body;
+      assert.equal(request.mode, mode === 'unused' ? 'transfer' : mode);
+      assert.equal(request.transferReportView, mode === 'unused' ? 'unused' : undefined);
+      assert.equal(request.format, 'pdf');
+      assert.deepEqual(copy(request.transferReportPair), { fromEventId: `event-${pair}`, toEventId: `event-${pair+1}` });
+      assert.equal(request.selectedTransferIds.length, 2);
+      assert.match(request.reportSnapshotId, /^draft-snapshot-/);
+    }
   }
-  assert.deepEqual(h.downloads,["Equipo-no-utilizado-provisional.pdf","Equipo-no-utilizado-provisional.pdf"]);
-  assert.deepEqual(h.updates,[]); assert.deepEqual(h.viewers,[]); h.unchanged();
+  assert.equal(h.downloads.length, 6);
+  assert.equal(new Set(h.downloads).size, 6, 'cada tipo y tramo debe tener un nombre independiente');
+  assert.deepEqual(h.updates, []); assert.deepEqual(h.viewers, []); h.unchanged();
 });

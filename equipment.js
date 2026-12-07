@@ -8186,6 +8186,7 @@ function initEquipmentModule() {
   initEquipmentCatalogSync();
   window.EquipmentServiceImport?.init({
     groups: () => equipmentServiceGroups.map((group) => ({ id: equipmentCatalogGroupId(group), label: group.label })),
+    existingServices: () => equipmentServices,
     baseVersion: () => equipmentCatalogBaseVersion,
     beforeOpen: () => loadEquipmentCatalogOverrides(true),
     onUseOnce: payload => importEquipmentServicesForOnce(payload),

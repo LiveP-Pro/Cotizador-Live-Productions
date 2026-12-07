@@ -98,6 +98,7 @@
       const selection = selections[index];
       const prefix = `Servicio ${index + 1}: `;
       if (!string(selection.name).trim()) return `${prefix}escriba un nombre.`;
+      if (preview.services[index].nameNeedsReview && key(selection.name) === key(preview.services[index].name)) return `${prefix}el archivo no identifica un nombre propio. Escriba el nombre de este cuadro antes de continuar.`;
       if (options.mode === "once") continue;
       if (selection.category === NEW_CATEGORY) {
         if (!string(selection.newCategory).trim()) return `${prefix}escriba el nombre de la nueva categoría.`;
@@ -140,7 +141,8 @@
         ...(options.mode === "once" ? {} : selection.category === NEW_CATEGORY
           ? { groupLabel: string(selection.newCategory).trim() }
           : { groupId: selection.category }),
-        ...(options.mode === "replace_selected" && selection.targetId ? { targetId: string(selection.targetId) } : {})
+        ...(options.mode === "replace_selected" && selection.targetId ? { targetId: string(selection.targetId) } : {}),
+        ...(options.mode === "replace_selected" && selection.addAsNew === true ? { addAsNew: true } : {})
       }))
     };
   }
@@ -154,7 +156,7 @@
   }
 
   function diagnosticMessage(value) { return string(typeof value === "object" && value !== null ? value.message ?? value.reason ?? value.text ?? JSON.stringify(value) : value); }
-  function renderDiagnosis(diagnosis, preview, groups, title = "Diagnóstico del archivo") {
+  function renderDiagnosis(diagnosis, preview, groups, title = "Diagnóstico del archivo", selections = []) {
     if (!diagnosis || !Array.isArray(diagnosis.rows)) return "";
     const names = new Map((groups || []).map(group => [string(group.id), group.label]));
     const labels = { new: "Nuevo", changed: "Con cambios", same: "Idéntico · no se duplica", temporary: "Sólo esta ocasión", ambiguous: "Correspondencia por resolver", blocked: "Requiere otra acción" };
@@ -164,7 +166,7 @@
     return `<section class="equipment-service-import-diagnosis" data-import-diagnosis><h3>${escape(title)}</h3>${diagnosis.mode === "once" ? `<p>${diagnosis.rows.length} cuadros para esta ocasión · catálogo permanente sin cambios</p>` : Object.keys(summary).length ? `<p>${escape(summary.added ?? 0)} nuevos · ${escape(summary.updated ?? 0)} por sustituir · ${escape(summary.unchanged ?? 0)} sin cambios · ${escape(summary.removed ?? 0)} por quitar</p>` : ""}<div class="equipment-service-import-table-wrap"><table class="equipment-service-import-table"><thead><tr><th>Cuadro del archivo</th><th>Resultado</th><th>Correspondencia / detalle</th></tr></thead><tbody>${diagnosis.rows.map(row => {
       const service = preview.services?.[row.index], target = (preview.existingTargets || []).find(entry => string(entry.id) === string(row.targetId));
       const targetLabel = target ? `${target.name}${names.has(string(target.groupId)) ? ` · ${names.get(string(target.groupId))}` : ""}` : "";
-      return `<tr data-import-diagnosis-status="${escape(row.status)}"><th scope="row">${escape(service?.name || `Cuadro ${Number(row.index) + 1}`)}</th><td>${escape(labels[row.status] || row.status || "Por revisar")}</td><td>${targetLabel ? `<strong>${escape(targetLabel)}</strong><br>` : ""}${escape(row.message || "")}</td></tr>`;
+      return `<tr data-import-diagnosis-status="${escape(row.status)}"><th scope="row">${escape(selections[row.index]?.name || service?.name || `Cuadro ${Number(row.index) + 1}`)}${service?.sourceSheet ? `<small class="equipment-service-import-source-name">${escape(service.sourceSheet)} · cuadro ${Number(service.sourceTableIndex || Number(row.index) + 1)}</small>` : ""}</th><td>${escape(labels[row.status] || row.status || "Por revisar")}</td><td>${targetLabel ? `<strong>${escape(targetLabel)}</strong><br>` : ""}${escape(row.message || "")}</td></tr>`;
     }).join("")}</tbody></table></div>${removals}${(diagnosis.blockers || []).length ? `<div class="equipment-service-import-notice is-error"><strong>Resuelva lo siguiente antes de continuar</strong><ul>${diagnosis.blockers.map(blocker => `<li>${escape(diagnosticMessage(blocker))}</li>`).join("")}</ul></div>` : ""}</section>`;
   }
 
@@ -251,7 +253,7 @@
     const notes = renderNotes(service.notes);
     const sheet = sourceSheetFor(preview, service);
     const targetField = options.mode === "replace_selected" ? `<label class="equipment-service-import-target" for="equipmentImportServiceTarget${index}">Cuadro existente al que corresponde<select id="equipmentImportServiceTarget${index}" data-import-field="targetId" data-import-index="${index}"><option value="">Usar correspondencia automática solo si es inequívoca</option>${(preview.existingTargets || []).map(target => `<option value="${escape(target.id)}"${string(selection.targetId) === string(target.id) ? " selected" : ""}>${escape(target.name)} · ${escape(groups.find(group => string(group.id) === string(target.groupId))?.label || target.groupId || "Sin categoría")}</option>`).join("")}</select><small>Si hay varias coincidencias, elija el cuadro correcto. No se sustituirá una correspondencia ambigua.</small></label>` : "";
-    return `<article class="equipment-service-import-card" data-import-service="${index}"><h3>Servicio ${index + 1}: ${escape(service.name)}</h3>${sheet ? `<p class="equipment-service-import-location">Hoja: ${escape(sheet)}</p>` : ""}<div class="equipment-service-import-fields"><label for="equipmentImportServiceName${index}">Nombre del tipo de servicio<input id="equipmentImportServiceName${index}" type="text" data-import-field="name" data-import-index="${index}" value="${escape(selection.name)}" autocomplete="off" maxlength="240" /></label>${options.mode === "once" ? "" : `<label for="equipmentImportServiceCategory${index}">Dónde guardar este servicio<select id="equipmentImportServiceCategory${index}" data-import-field="category" data-import-index="${index}">${categoryOptions(groups, selection.category)}</select></label><label for="equipmentImportServiceNewCategory${index}" class="equipment-service-import-new-category" data-import-new-category="${index}"${selection.category !== NEW_CATEGORY ? " hidden" : ""}>Nombre de la nueva categoría<input id="equipmentImportServiceNewCategory${index}" type="text" data-import-field="newCategory" data-import-index="${index}" value="${escape(selection.newCategory)}" autocomplete="off" maxlength="160" placeholder="Ej. Servicio especial" /></label>${targetField}`}</div>${(service.mainSections || []).map(renderSection).join("")}${notes}${Array.isArray(service.sourceCells) && service.sourceCells.length ? `<details class="equipment-service-import-source"><summary>Contenido original de este servicio</summary>${renderCells(service.sourceCells)}</details>` : ""}</article>`;
+    return `<article class="equipment-service-import-card" data-import-service="${index}"><h3>Servicio ${index + 1}: ${escape(selection.name || service.name)}</h3>${service.nameNeedsReview ? `<p class="equipment-service-import-notice is-warning">${escape(service.nameReviewReason || "No se identificó un nombre propio en este cuadro. Escriba el nombre antes de continuar.")}</p>` : ""}${sheet ? `<p class="equipment-service-import-location">Hoja: ${escape(sheet)}</p>` : ""}<div class="equipment-service-import-fields"><label for="equipmentImportServiceName${index}">Nombre del tipo de servicio<input id="equipmentImportServiceName${index}" type="text" data-import-field="name" data-import-index="${index}" value="${escape(selection.name)}" autocomplete="off" maxlength="240" /></label>${options.mode === "once" ? "" : `<label for="equipmentImportServiceCategory${index}">Dónde guardar este servicio<select id="equipmentImportServiceCategory${index}" data-import-field="category" data-import-index="${index}">${categoryOptions(groups, selection.category)}</select></label><label for="equipmentImportServiceNewCategory${index}" class="equipment-service-import-new-category" data-import-new-category="${index}"${selection.category !== NEW_CATEGORY ? " hidden" : ""}>Nombre de la nueva categoría<input id="equipmentImportServiceNewCategory${index}" type="text" data-import-field="newCategory" data-import-index="${index}" value="${escape(selection.newCategory)}" autocomplete="off" maxlength="160" placeholder="Ej. Servicio especial" /></label>${targetField}`}</div>${(service.mainSections || []).map(renderSection).join("")}${notes}${Array.isArray(service.sourceCells) && service.sourceCells.length ? `<details class="equipment-service-import-source"><summary>Contenido original de este servicio</summary>${renderCells(service.sourceCells)}</details>` : ""}</article>`;
   }
 
   function renderPreview(preview, selections, groups, options = {}) {
@@ -266,7 +268,7 @@
     const blocker = verificationError(preview);
     const bulk = services.length > 1 ? `<section class="equipment-service-import-bulk"><h3>Usar la misma categoría para todos</h3><div class="equipment-service-import-fields"><label for="equipmentImportBulkCategory">Categoría<select id="equipmentImportBulkCategory">${categoryOptions(groups, "")}</select></label><label for="equipmentImportBulkNewCategory" id="equipmentImportBulkNewCategoryLabel" hidden>Nombre de la nueva categoría<input id="equipmentImportBulkNewCategory" type="text" autocomplete="off" maxlength="160" /></label></div><button id="equipmentImportApplyBulkCategory" type="button">Aplicar a todos</button></section>` : "";
     const diagnosis = options.plan || preview.comparison;
-    return `<p class="equipment-service-import-summary"><strong>${escape(source.fileName || "Archivo importado")}</strong><br>${sheetCount ? `${sheetCount} ${sheetCount === 1 ? "hoja" : "hojas"} · ` : ""}${services.length} ${services.length === 1 ? "cuadro de servicio" : "cuadros de servicio"} · ${count} ${count === 1 ? "fila de equipo" : "filas de equipo"}${escape(verification)}</p><p class="equipment-service-import-notice">Revise todos los cuadros, elija la acción y pulse Revisar cambios. ${options.mode === "once" ? "Aceptar prepara los cuadros para Usar esta ocasión; no se modificarán los tipos de servicio." : "Aceptar la revisión prepara un borrador; únicamente Guardar cambios actualiza los tipos de servicio."}</p>${blocker ? `<p class="equipment-service-import-notice is-error">${escape(blocker)}</p>` : ""}${warnings.length ? `<div class="equipment-service-import-notice is-warning"><strong>Revise estas observaciones</strong><ul>${warnings.map((warning) => `<li>${escape(warning)}</li>`).join("")}</ul></div>` : ""}${renderDiagnosis(diagnosis, preview, groups)}${renderModes(options.mode)}${options.mode === "once" ? "" : bulk + renderSheetGroups(preview, selections, groups)}${services.map((service, index) => renderCard(service, selections[index], index, groups, preview, options)).join("")}${renderSource(preview)}`;
+    return `<p class="equipment-service-import-summary"><strong>${escape(source.fileName || "Archivo importado")}</strong><br>${sheetCount ? `${sheetCount} ${sheetCount === 1 ? "hoja" : "hojas"} · ` : ""}${services.length} ${services.length === 1 ? "cuadro de servicio" : "cuadros de servicio"} · ${count} ${count === 1 ? "fila de equipo" : "filas de equipo"}${escape(verification)}</p><p class="equipment-service-import-notice">Revise todos los cuadros, elija la acción y pulse Revisar cambios. ${options.mode === "once" ? "Aceptar prepara los cuadros para Usar esta ocasión; no se modificarán los tipos de servicio." : "Aceptar la revisión prepara un borrador; únicamente Guardar cambios actualiza los tipos de servicio."}</p>${blocker ? `<p class="equipment-service-import-notice is-error">${escape(blocker)}</p>` : ""}${warnings.length ? `<div class="equipment-service-import-notice is-warning"><strong>Revise estas observaciones</strong><ul>${warnings.map((warning) => `<li>${escape(warning)}</li>`).join("")}</ul></div>` : ""}${renderDiagnosis(diagnosis, preview, groups, "Diagnóstico del archivo", selections)}${renderModes(options.mode)}${options.mode === "replace_selected" ? '<p><button type="button" id="equipmentImportChooseTargets">Elegir cuadros que se sustituirán</button></p>' : ""}${options.mode === "once" ? "" : bulk + renderSheetGroups(preview, selections, groups)}${services.map((service, index) => renderCard(service, selections[index], index, groups, preview, options)).join("")}${renderSource(preview)}`;
   }
 
   function init(options = {}) {
@@ -285,6 +287,7 @@
     elements.exporter = document.getElementById("equipmentExportServicesButton");
     let state = { preview: null, selections: [], mode: "", plan: null, planPayload: null, approvedFingerprint: "", approvedPayload: null,
       oncePayload: null, busy: false, saving: false, confirming: false, committed: false, request: null, requestId: 0, phase: "empty" };
+    let mappingDialog = null, mappingSelections = null;
     let exporting = false;
     let opening = false;
     const groups = () => clone(typeof options.groups === "function" ? options.groups() || [] : options.groups || []);
@@ -346,6 +349,7 @@
       if (state.request) state.request.abort();
       state.request = null;
       state.busy = false;
+      dismissMapping();
       dismissConfirmation();
       if (elements.dialog.open) elements.dialog.close();
       elements.input.value = "";
@@ -425,6 +429,7 @@
       if (!Number.isInteger(index) || !state.selections[index] || !["name", "category", "newCategory", "targetId"].includes(field)) return;
       invalidateApproval();
       state.selections[index][field] = target.value;
+      if (field === "targetId") state.selections[index].addAsNew = false;
       if (field === "targetId" && target.value) {
         const selectedTarget = (state.preview.existingTargets || []).find(entry => string(entry.id) === target.value);
         if (selectedTarget && groups().some(group => string(group.id) === string(selectedTarget.groupId))) {
@@ -445,7 +450,7 @@
       invalidateApproval(); state.mode = mode;
       if (mode === "replace_selected") {
         state.selections.forEach((selection, index) => {
-          if (selection.targetId) return;
+          if (selection.targetId || selection.addAsNew) return;
           const sameName = (state.preview.existingTargets || []).filter(target => key(target.name) === key(state.preview.services[index].name) && string(target.groupId) === string(selection.category));
           const diagnosis = state.preview.comparison?.rows?.find(row => row.index === index);
           const target = sameName.length === 1 ? sameName[0] : sameName.length === 0 && diagnosis?.targetId && ["same", "changed"].includes(diagnosis.status)
@@ -459,6 +464,74 @@
       }
       render(); const error = selectionError(state.preview, state.selections, groups(), state);
       status(error || (mode === "once" ? "Se usarán los cuadros sólo en este trabajo. Pulse Revisar cambios; el catálogo no se modificará." : "Acción elegida. Revise las categorías y correspondencias; después pulse Revisar cambios."), !!error);
+      if (mode === "replace_selected") showMapping();
+    }
+
+    function dismissMapping() {
+      mappingSelections = null;
+      if (mappingDialog?.open) mappingDialog.close();
+    }
+
+    function mappingContent() {
+      const targets = state.preview.existingTargets || [], currentGroups = groups();
+      const existing = typeof options.existingServices === "function" ? options.existingServices() || {} : options.existingServices || {};
+      return state.preview.services.map((service, index) => {
+        const chosen = mappingSelections[index], target = targets.find(entry => string(entry.id) === chosen);
+        const current = target && existing[target.id];
+        return `<article class="equipment-service-import-card" data-import-mapping-card="${index}"><h3>${escape(state.selections[index].name)}</h3><p class="equipment-service-import-location">Archivo nuevo · ${escape(sourceSheetFor(state.preview, service))} · cuadro ${index + 1}</p><div class="equipment-service-import-fields"><label for="equipmentImportMappingTarget${index}">Sustituir este cuadro del programa<select id="equipmentImportMappingTarget${index}" data-import-mapping-target="${index}"><option value="">Elija el cuadro que desea sustituir</option><option value="__new__"${chosen === "__new__" ? " selected" : ""}>No sustituir ninguno · agregar como nuevo</option>${targets.map(entry => `<option value="${escape(entry.id)}"${chosen === string(entry.id) ? " selected" : ""}>${escape(entry.name)} · ${escape(currentGroups.find(group => string(group.id) === string(entry.groupId))?.label || entry.groupId || "Sin categoría")} [${escape(entry.id)}]</option>`).join("")}</select></label></div><div class="equipment-service-import-comparison"><details><summary>Ver cuadro nuevo: ${escape(state.selections[index].name)}</summary>${(service.mainSections || []).map(renderSection).join("")}${renderNotes(service.notes)}</details>${target ? `<details><summary>Ver cuadro que se sustituirá: ${escape(target.name)}</summary><p>${escape(target.name)} · ${escape(currentGroups.find(group => string(group.id) === string(target.groupId))?.label || target.groupId || "Sin categoría")}</p>${current ? (current.mainSections || []).map(renderSection).join("") + renderNotes(current.notes) : "<p>Revise el nombre y la categoría del cuadro elegido. El servidor comprobará su versión antes de guardar.</p>"}</details>` : chosen === "__new__" ? "<p>Este cuadro se agregará; no sustituirá otro.</p>" : "<p>Seleccione un destino para comparar los cuadros.</p>"}</div></article>`;
+      }).join("");
+    }
+
+    function showMapping() {
+      if (!state.preview || state.mode !== "replace_selected" || state.busy || state.saving) return;
+      mappingSelections = state.selections.map(selection => selection.addAsNew ? "__new__" : string(selection.targetId));
+      if (!mappingDialog) {
+        mappingDialog = document.createElement("dialog");
+        mappingDialog.id = "equipmentServiceImportMappingDialog";
+        mappingDialog.className = "equipment-service-import-dialog equipment-service-import-confirm-dialog";
+        mappingDialog.setAttribute("aria-labelledby", "equipmentServiceImportMappingTitle");
+        mappingDialog.innerHTML = `<div class="equipment-service-import-shell"><header class="equipment-service-import-header"><div><h2 id="equipmentServiceImportMappingTitle">Elegir cuadros que se sustituirán</h2><p>Compare cada cuadro nuevo y elija exactamente cuál reemplaza. Esta selección prepara el borrador; Guardar cambios es el único paso que actualiza el catálogo.</p></div><button type="button" data-import-mapping-close aria-label="Cerrar selección">×</button></header><div class="equipment-service-import-content" data-import-mapping-content></div><footer class="equipment-service-import-footer"><p data-import-mapping-status role="status"></p><div class="equipment-service-import-footer-actions"><button type="button" data-import-mapping-cancel>Cancelar</button><button type="button" data-import-mapping-accept>Aplicar al borrador</button></div></footer></div>`;
+        document.body.append(mappingDialog);
+        mappingDialog.addEventListener("cancel", event => { event.preventDefault(); dismissMapping(); });
+        mappingDialog.addEventListener("close", () => { if (!mappingDialog.open) mappingSelections = null; });
+        mappingDialog.addEventListener("change", event => {
+          if (!mappingSelections || event.target.dataset?.importMappingTarget === undefined) return;
+          const index = Number(event.target.dataset.importMappingTarget);
+          if (!Number.isInteger(index) || index < 0 || index >= mappingSelections.length) return;
+          mappingSelections[index] = event.target.value;
+          mappingDialog.querySelector("[data-import-mapping-content]").innerHTML = mappingContent();
+          mappingDialog.querySelector(`[data-import-mapping-target="${index}"]`)?.focus();
+        });
+        mappingDialog.addEventListener("click", event => {
+          if (event.target.closest("[data-import-mapping-close]") || event.target.closest("[data-import-mapping-cancel]")) { dismissMapping(); return; }
+          if (!event.target.closest("[data-import-mapping-accept]") || !mappingSelections) return;
+          const selected = new Set(), targets = state.preview.existingTargets || [];
+          for (const [index, value] of mappingSelections.entries()) {
+            let error = !value ? `Cuadro ${index + 1}: elija qué cuadro sustituir o agregar como nuevo.` : "";
+            if (value && value !== "__new__") {
+              if (!targets.some(target => string(target.id) === value)) error = `Cuadro ${index + 1}: el destino ya no está disponible.`;
+              else if (selected.has(value)) error = "Dos cuadros nuevos no pueden sustituir el mismo cuadro existente.";
+              selected.add(value);
+            }
+            if (error) { mappingDialog.querySelector("[data-import-mapping-status]").textContent = error; return; }
+          }
+          const chosen = [...mappingSelections];
+          invalidateApproval();
+          chosen.forEach((value, index) => {
+            const target = targets.find(entry => string(entry.id) === value);
+            state.selections[index].targetId = target ? string(target.id) : "";
+            state.selections[index].addAsNew = value === "__new__";
+            if (target && groups().some(group => string(group.id) === string(target.groupId))) {
+              state.selections[index].category = string(target.groupId); state.selections[index].newCategory = "";
+            }
+          });
+          dismissMapping(); render(); status("Correspondencias preparadas. Revise los cambios, acepte el borrador y pulse Guardar cambios.");
+        });
+      }
+      mappingDialog.querySelector("[data-import-mapping-content]").innerHTML = mappingContent();
+      mappingDialog.querySelector("[data-import-mapping-status]").textContent = "Cancelar o cerrar descarta únicamente esta selección; todavía no se guarda ningún cambio.";
+      if (!mappingDialog.open) mappingDialog.showModal();
+      mappingDialog.querySelector("[data-import-mapping-cancel]").focus();
     }
 
     function applyBulkCategory() {
@@ -502,7 +575,7 @@
     function showConfirmation() {
       if (!state.plan || state.plan.blockers.length || !state.planPayload) return;
       state.confirming = true; state.phase = "confirming";
-      elements.confirmContent.innerHTML = `<p><strong>${escape(MODES[state.mode].label)}</strong></p><p>Archivo: ${escape(state.preview.source?.fileName || "Archivo importado")}</p>${state.mode === "replace_all" ? '<p class="equipment-service-import-notice is-warning"><strong>Se reemplazará el catálogo completo de tipos de servicio.</strong> Revise los cuadros que se quitarán y los que se incorporarán.</p>' : ""}${renderDiagnosis(state.plan, state.preview, groups(), "Cambios que se prepararán")}<p>${state.mode === "once" ? "Aceptar prepara estos cuadros como borradores. Después pulse <strong>Usar esta ocasión</strong> para cargarlos en Revisión y Resumen de Equipo. No se guardarán en el catálogo ni se confirmarán reservas. Revise lugar, fechas y horarios antes de confirmar cada evento." : "Aceptar aprueba este borrador. Los cambios se guardarán únicamente cuando pulse <strong>Guardar cambios</strong>."} Cancelar o cerrar descarta la importación.</p>`;
+      elements.confirmContent.innerHTML = `<p><strong>${escape(MODES[state.mode].label)}</strong></p><p>Archivo: ${escape(state.preview.source?.fileName || "Archivo importado")}</p>${state.mode === "replace_all" ? '<p class="equipment-service-import-notice is-warning"><strong>Se reemplazará el catálogo completo de tipos de servicio.</strong> Revise los cuadros que se quitarán y los que se incorporarán.</p>' : ""}${renderDiagnosis(state.plan, state.preview, groups(), "Cambios que se prepararán", state.selections)}<p>${state.mode === "once" ? "Aceptar prepara estos cuadros como borradores. Después pulse <strong>Usar esta ocasión</strong> para cargarlos en Revisión y Resumen de Equipo. No se guardarán en el catálogo ni se confirmarán reservas. Revise lugar, fechas y horarios antes de confirmar cada evento." : "Aceptar aprueba este borrador. Los cambios se guardarán únicamente cuando pulse <strong>Guardar cambios</strong>."} Cancelar o cerrar descarta la importación.</p>`;
       elements.confirmStatus.textContent = "";
       if (!elements.confirm.open) elements.confirm.showModal();
       elements.confirmCancel.focus();
@@ -709,6 +782,7 @@
     });
     elements.content.addEventListener("click", (event) => {
       if (event.target.closest("#equipmentImportApplyBulkCategory")) applyBulkCategory();
+      if (event.target.closest("#equipmentImportChooseTargets")) showMapping();
       const sheetButton = event.target.closest("[data-import-apply-sheet]");
       if (sheetButton) applySheetCategory(Number(sheetButton.dataset.importApplySheet));
     });

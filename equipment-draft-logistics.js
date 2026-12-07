@@ -195,10 +195,16 @@
           if (identities.has(id)) continue;
           identities.set(id, canonical);
           const requiresManualReview = Boolean(route.requiresTimeConfirmation);
+          // A complementary route's maximum is an editable alternative, not
+          // the amount that the global plan recommends. Picking its checkbox
+          // must use the exact useful remainder; otherwise two valid kits can
+          // silently request the same destination units twice.
+          const recommendedQuantity = Math.max(0, Number(route.recommendedQuantity) || 0);
+          const defaultQuantity = recommendedQuantity > 0 ? Math.min(proposal.quantity, recommendedQuantity) : proposal.quantity;
           candidates.push({ ...proposal, id, rowId: row.id, description: row.description, category: row.category,
             releaseAt: route.departureAt || "", arriveAt: route.arrivalAt || "", requiresManualReview,
             status: requiresManualReview ? "review" : "ready", reasons: requiresManualReview ? ["Revise y guarde los minutos de transporte, desmontaje y preparación para este origen y destino antes de aplicar el trasiego."] : [],
-            maxQuantity: proposal.quantity, selectedQuantity: 0, requestedQuantity: transferEdits.get(id)?.quantity ?? proposal.quantity,
+            maxQuantity: proposal.quantity, defaultQuantity, selectedQuantity: 0, requestedQuantity: transferEdits.get(id)?.quantity ?? defaultQuantity,
             note: transferEdits.get(id)?.note || "", requested: requestedIds.includes(id), selected: false, provisional: true });
         }
       }
@@ -224,8 +230,8 @@
           message: code === "stale_snapshot" ? "El inventario o los eventos cambiaron. Revise la lista actual y vuelva a aplicar la selección."
             : code === "inventory_context_required" ? candidate.inventoryReason
               : code === "time_review_required" ? candidate.reasons[0] : "Esta propuesta ya no corresponde al inventario, cantidades u horarios actuales. Vuelva a generar el listado." });
-        else if ((transferEdits.get(id)?.quantity ?? candidate.quantity) > 0) selected.push({ ...candidate,
-          quantity: transferEdits.get(id)?.quantity ?? candidate.quantity, note: transferEdits.get(id)?.note || "" });
+        else if ((transferEdits.get(id)?.quantity ?? candidate.defaultQuantity ?? candidate.quantity) > 0) selected.push({ ...candidate,
+          quantity: transferEdits.get(id)?.quantity ?? candidate.defaultQuantity ?? candidate.quantity, note: transferEdits.get(id)?.note || "" });
       }
       // A manual alternative is valid, but silently spreading one truck kit
       // over several destinations is not. Already confirmed history remains

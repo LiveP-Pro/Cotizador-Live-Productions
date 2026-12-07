@@ -131,19 +131,24 @@ function buildOriginComparisons(pairs, primaryDestinations) {
       const useful = pending.filter(entry => Object.keys(effective.get(entry)).length);
       if (!useful.length) break;
       const frontier = useful.filter(candidate => !useful.some(other => other !== candidate && dominatesVector(effective.get(other), effective.get(candidate))));
-      const covered = {};
-      for (const entry of frontier) {
-        entry.quantityByReference = effective.get(entry); entry.priorityLayer = layer; entry.preferred = layer === 0;
+      // A frontier can contain complementary kits with an overlapping
+      // reference (A has 2 consoles + 1 lamp, B has 1 console + 2 lamps).
+      // Allocate the actual remainder after each origin, not the same initial
+      // remainder to every member. IDs only make an otherwise equal physical
+      // allocation repeatable; they do not choose a business priority/destino.
+      for (const entry of frontier.sort((a, b) => a.fromEventId.localeCompare(b.fromEventId))) {
+        entry.quantityByReference = limitedVector(entry.transferableVector, remaining);
+        entry.priorityLayer = Object.keys(entry.quantityByReference).length ? layer : null;
+        entry.preferred = entry.priorityLayer === 0;
         entry.reason = layer === 0 ? frontier.length === 1
           ? "Este origen cubre todas las cantidades de cualquier alternativa comparable; se concentra primero su cuadro completo."
           : "Orígenes empatados o complementarios: no se sumaron piezas distintas para inventar una prioridad; la asignación física determina las unidades."
           : "Origen complementario: solo puede aportar las referencias y cantidades que siguen faltando al destino.";
-        for (const [id, quantity] of Object.entries(entry.quantityByReference)) covered[id] = (covered[id] || 0) + quantity;
-        incomingAllocations.push({ fromEventId: entry.fromEventId, toEventId, quantityByReference: entry.quantityByReference, priorityLayer: layer });
+        for (const [id, quantity] of Object.entries(entry.quantityByReference)) remaining[id] = Math.max(0, (remaining[id] || 0) - quantity);
+        incomingAllocations.push({ fromEventId: entry.fromEventId, toEventId, quantityByReference: entry.quantityByReference, priorityLayer: entry.priorityLayer });
         pending.splice(pending.indexOf(entry), 1);
       }
       layers.push(frontier.map(entry => entry.fromEventId).sort());
-      for (const [id, quantity] of Object.entries(covered)) remaining[id] = Math.max(0, (remaining[id] || 0) - quantity);
       layer += 1;
     }
     // The physical fleet solver also tracks units rented for an earlier
@@ -155,9 +160,9 @@ function buildOriginComparisons(pairs, primaryDestinations) {
       const useful = rentalPending.filter(entry => Object.keys(effective.get(entry)).length);
       if (!useful.length) break;
       const frontier = useful.filter(candidate => !useful.some(other => other !== candidate && dominatesVector(effective.get(other), effective.get(candidate))));
-      const covered = {};
-      for (const entry of frontier) {
-        entry.rentalOnlyQuantityByReference = effective.get(entry);
+      for (const entry of frontier.sort((a, b) => a.fromEventId.localeCompare(b.fromEventId))) {
+        entry.rentalOnlyQuantityByReference = limitedVector(Object.fromEntries(Object.entries(entry.reuseVector || {})
+          .map(([id, quantity]) => [id, Math.max(0, quantity - (entry.quantityByReference[id] || 0))])), remaining);
         if (entry.priorityLayer === null) entry.priorityLayer = layer;
         entry.reason += " El saldo rentado solo se reutiliza con confirmación del proveedor; no cuenta como existencia propia.";
         let allocation = incomingAllocations.find(value => value.fromEventId === entry.fromEventId && value.toEventId === toEventId);
@@ -165,11 +170,10 @@ function buildOriginComparisons(pairs, primaryDestinations) {
         allocation.quantityByReference = { ...allocation.quantityByReference };
         for (const [id, quantity] of Object.entries(entry.rentalOnlyQuantityByReference)) {
           allocation.quantityByReference[id] = (allocation.quantityByReference[id] || 0) + quantity;
-          covered[id] = (covered[id] || 0) + quantity;
+          remaining[id] = Math.max(0, (remaining[id] || 0) - quantity);
         }
         rentalPending.splice(rentalPending.indexOf(entry), 1);
       }
-      for (const [id, quantity] of Object.entries(covered)) remaining[id] = Math.max(0, (remaining[id] || 0) - quantity);
       layer += 1;
     }
     for (const entry of pending) {

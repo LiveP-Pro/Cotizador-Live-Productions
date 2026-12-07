@@ -15,6 +15,20 @@
   const timeFields = ['setupAt', 'startAt', 'endAt', 'equipmentInAt'];
   const printableModes = ['transfer', 'completion', 'rent', 'purchase'];
   const reportTitles = { transfer: 'Trasiegos seleccionados', completion: 'Equipo pendiente para completar los eventos', rent: 'Reporte de renta', purchase: 'Reporte de compra' };
+  function reportFilename(request) {
+    const pair = request?.transferReportPair;
+    if (!pair || !['transfer', 'completion'].includes(request.mode)) return '';
+    const clean = value => String(value ?? '').replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/g, '-').replace(/\s+/g, ' ').trim();
+    const label = (id, isOrigin) => {
+      const event = (request.events || []).find(entry => String(entry.id) === String(id));
+      const title = event ? [event.name || event.client || event.type, event.place].filter(Boolean).join(' ') : id;
+      const date = String(isOrigin ? event?.startAt || event?.date || event?.setupAt || ''
+        : event?.setupApplies === false ? event?.startAt || event?.date || '' : event?.setupAt || event?.startAt || event?.date || '').slice(0, 10);
+      return [clean(title || id).slice(0, 50), /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '', clean(id).slice(-12)].filter(Boolean).join('-');
+    };
+    const prefix = request.mode === 'completion' ? 'Equipo-pendiente' : request.transferReportView === 'unused' ? 'Equipo-no-utilizado' : 'Trasiego';
+    return `${prefix}-${label(pair.fromEventId, true)}-a-${label(pair.toEventId, false)}.pdf`;
+  }
   async function responseError(response) {
     const code = Number(response.status) || 0;
     let detail = '';
@@ -224,8 +238,9 @@
         const fallback=unused?'Equipo-no-utilizado-provisional.pdf':mode==='transfer'?'Trasiego-provisional.pdf':mode==='completion'?'Equipo-pendiente-provisional.pdf':`Resumen-provisional.${mode==='master'?'xlsx':'pdf'}`;
         // The unused-equipment view shares the existing transfer endpoint;
         // give it a distinct local filename even when its header is generic.
-        let proposed=unused?fallback:plain?.[1]||fallback;
-        if(encoded&&!unused){try{proposed=decodeURIComponent(encoded[1]);}catch{proposed=fallback;}}
+        const pairFilename=reportFilename(request);
+        let proposed=pairFilename||(unused?fallback:plain?.[1]||fallback);
+        if(encoded&&!unused&&!pairFilename){try{proposed=decodeURIComponent(encoded[1]);}catch{proposed=fallback;}}
         const safe=String(proposed).replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/g,'-').trim().slice(0,200);
         const name=safe&&new RegExp(mode==='master'?'\\.xlsx$':'\\.pdf$','i').test(safe)?safe:fallback;
         const url=URL.createObjectURL(blob), link=document.createElement('a'); link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
@@ -338,7 +353,7 @@
       controller?.refresh({events:model.events});
     }
     function init(){
-      document.querySelectorAll('[data-planner-download]').forEach(button=>button.addEventListener('click',()=>download(button.dataset.plannerDownload,button)));
+      document.querySelectorAll('[data-planner-download]').forEach(button=>button.addEventListener('click',()=>button.dataset.plannerDownload==='transfer'?openTransfers():download(button.dataset.plannerDownload,button)));
       $('#equipmentPlannerSearch')?.addEventListener('input',render);$('#equipmentPlannerOnlyPending')?.addEventListener('change',render);
       $('#equipmentPlannerConfirmEvent')?.addEventListener('click',()=>bridge.confirmEvent());
       $('#equipmentDraftTransferButton')?.addEventListener('click',openTransfers);
@@ -346,5 +361,5 @@
     }
     return {init,render,download,openTransfers,reset,summaryHeaders,planningResult,model:()=>model};
   }
-  return {analyze,create,referenceChoices,responseError};
+  return {analyze,create,referenceChoices,responseError,reportFilename};
 });
