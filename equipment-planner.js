@@ -220,9 +220,12 @@
         const disposition=response.headers.get('Content-Disposition') || '';
         const encoded=/filename\*=UTF-8''([^;]+)/i.exec(disposition);
         const plain=/filename="?([^";]+)"?/i.exec(disposition);
-        const fallback=mode==='transfer'?'Trasiego-provisional.pdf':mode==='completion'?'Equipo-pendiente-provisional.pdf':`Resumen-provisional.${mode==='master'?'xlsx':'pdf'}`;
-        let proposed=plain?.[1]||fallback;
-        if(encoded){try{proposed=decodeURIComponent(encoded[1]);}catch{proposed=fallback;}}
+        const unused=mode==='transfer'&&request?.transferReportView==='unused';
+        const fallback=unused?'Equipo-no-utilizado-provisional.pdf':mode==='transfer'?'Trasiego-provisional.pdf':mode==='completion'?'Equipo-pendiente-provisional.pdf':`Resumen-provisional.${mode==='master'?'xlsx':'pdf'}`;
+        // The unused-equipment view shares the existing transfer endpoint;
+        // give it a distinct local filename even when its header is generic.
+        let proposed=unused?fallback:plain?.[1]||fallback;
+        if(encoded&&!unused){try{proposed=decodeURIComponent(encoded[1]);}catch{proposed=fallback;}}
         const safe=String(proposed).replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/g,'-').trim().slice(0,200);
         const name=safe&&new RegExp(mode==='master'?'\\.xlsx$':'\\.pdf$','i').test(safe)?safe:fallback;
         const url=URL.createObjectURL(blob), link=document.createElement('a'); link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);

@@ -53,7 +53,7 @@
     // Accepted route identities outlive the computed cache. A report for one
     // file must still filter its endpoints while a refresh is in flight.
     let committedRoutes = new Map(), committedReviewedOrigins = [], committedReviewScopes = new Map();
-    let overlay = null, confirmation = null, workEvents = null, workIds = [], workEstimates = [], workEdits = [], workSplitOrigins = [], workPlan = null, workBusy = false, modalVersion = 0, lastFocus = null, openedSourceKey = '', initialDraftKey = '', editorOpen = false;
+    let overlay = null, confirmation = null, workEvents = null, workIds = [], workEstimates = [], workEdits = [], workSplitOrigins = [], workPlan = null, workBusy = false, modalVersion = 0, lastFocus = null, openedSourceKey = '', initialDraftKey = '', editorOpen = false, focusedPair = null;
     let workReviewedOrigins = new Set(), workDownload = null;
     const currentEvents = () => copy(bridge.events());
     const estimates = edits => mergeEstimates(bridge.transferOptions?.()?.routeEstimates || [],edits);
@@ -133,7 +133,7 @@
     }
     function setBusy(value) {
       workBusy=value;if(!overlay)return;
-      overlay.querySelectorAll('[data-draft-event],[data-draft-substitution-line],[data-draft-substitution-inventory],[data-draft-substitution-quantity],[data-draft-substitution-reason],[data-draft-substitution-compatible],[data-draft-substitute],[data-draft-choose-bundle],[data-draft-route],[data-draft-quantity],[data-draft-note],[data-draft-save-edit],[data-draft-travel],[data-draft-handling],[data-draft-distance],[data-draft-confirm-time],[data-draft-select-all],[data-draft-select-none],[data-draft-recalculate],[data-draft-apply],[data-draft-download],[data-draft-review-recommendation]').forEach(control=>{control.disabled=value;});
+      overlay.querySelectorAll('[data-draft-event],[data-draft-substitution-line],[data-draft-substitution-inventory],[data-draft-substitution-quantity],[data-draft-substitution-reason],[data-draft-substitution-compatible],[data-draft-substitute],[data-draft-choose-bundle],[data-draft-route],[data-draft-quantity],[data-draft-note],[data-draft-save-edit],[data-draft-travel],[data-draft-handling],[data-draft-distance],[data-draft-confirm-time],[data-draft-select-all],[data-draft-select-none],[data-draft-recalculate],[data-draft-apply],[data-draft-download],[data-draft-review-recommendation],[data-draft-pair],[data-draft-edit-pair],[data-draft-edit-all],[data-draft-unused-pair]').forEach(control=>{control.disabled=value;});
       if(!value)overlay.querySelectorAll('[data-draft-field="setupApplies"]').forEach(input=>{const target=overlay.querySelector(`[data-draft-event="${input.dataset.draftEvent}"][data-draft-field="setupAt"]`);if(target)target.disabled=!input.checked;});
     }
     function navigationLink(route) {
@@ -229,12 +229,16 @@
       if(!host)return;
       if(!workPlan){host.innerHTML='<p>Calcule los trasiegos para ver las propuestas.</p>';for(const selector of ['[data-draft-calendar]','[data-draft-substitutions]']){const element=overlay.querySelector(selector);if(element)element.innerHTML='';}overlay.querySelector('[data-draft-apply]').disabled=true;return;}
       renderCalendar();renderSubstitutions();
+      for(const selector of ['[data-draft-calendar]','[data-draft-substitutions]']){const element=overlay.querySelector(selector);if(element)element.hidden=!!focusedPair;}
+      overlay.querySelectorAll('.equipment-draft-events fieldset').forEach((fieldset,index)=>{fieldset.hidden=!!focusedPair&&![focusedPair.fromEventId,focusedPair.toEventId].includes(workEvents[index]?.id);});
       const warnings=[...list(workPlan.invalidSelections).map(row=>row.message),...list(workPlan.pending).map(row=>`${row.description}: ${list(row.reasons).join(' ')}`)];
       const routeRows=list(workPlan.candidates).map((route,index)=>{
+        if(focusedPair&&(route.fromEventId!==focusedPair.fromEventId||route.toEventId!==focusedPair.toEventId))return '';
         const edit=editFor(route),max=Number(route.maxQuantity??route.quantity),quantity=edit?.quantity??route.requestedQuantity??(workIds.includes(route.id)?route.selectedQuantity:undefined)??route.quantity;
         return `<article class="equipment-draft-route ${route.requiresManualReview?'needs-review':''}"><label class="equipment-draft-route-check"><input type="checkbox" data-draft-route="${index}" ${workIds.includes(route.id)?'checked':''} ${workBusy||route.requiresManualReview?'disabled':''}><span><strong>${esc(workIds.includes(route.id)?quantity:route.quantity)} × ${esc(route.description)}</strong><span>${esc(routeLabel(route))}</span><small>Salida: ${esc(localTime(route.departureAt).replace('T',' '))} · Llegada: ${esc(localTime(route.arrivalAt).replace('T',' '))}</small><small>${esc(route.requiresManualReview?list(route.reasons).join(' '):'Equipo propio. Marque para incluir o desmarque para quitar este trasiego.')}</small></span></label><div class="equipment-draft-route-editor"><label>Cantidad a trasegar<input type="number" min="0" max="${esc(max)}" step="any" data-draft-quantity="${index}" value="${esc(quantity)}" ${workBusy?'disabled':''}></label><label>Nota para transporte<textarea rows="2" maxlength="2000" data-draft-note="${index}" ${workBusy?'disabled':''}>${esc(edit?.note??route.note??'')}</textarea></label><button type="button" data-draft-save-edit="${index}" ${workBusy?'disabled':''}>Revisar cambio</button></div></article>`;
       }).join('');
-      host.innerHTML=`${renderBundles()}<h3>Editar los equipos del trasiego</h3><p>Puede reducir cantidades, escribir instrucciones o quitar equipos. El servidor comprueba las existencias antes de aplicar. La cantidad 0 quita el equipo del trasiego.</p>${routeRows||'<p>No hay trasiegos propios viables con los datos actuales. Complete los horarios y revise las existencias; no se inventaron rutas.</p>'}${warnings.length?`<details class="equipment-draft-warnings"><summary>${warnings.length} pendientes del plan</summary><ul>${warnings.map(message=>`<li>${esc(message)}</li>`).join('')}</ul></details>`:''}`;
+      host.innerHTML=`${focusedPair?`<div class="equipment-draft-focused-pair"><h3>Editar: ${esc(focusedPair.fromLabel)} → ${esc(focusedPair.toLabel)}</h3><button type="button" data-draft-edit-all>Ver todos los trasiegos</button></div>`:renderBundles()}<h3>Editar los equipos del trasiego</h3><p>Puede reducir cantidades, escribir instrucciones o quitar equipos. El servidor comprueba las existencias antes de aplicar. La cantidad 0 quita el equipo del trasiego.</p>${routeRows||'<p>No hay trasiegos propios viables con los datos actuales. Complete los horarios y revise las existencias; no se inventaron rutas.</p>'}${warnings.length?`<details class="equipment-draft-warnings"><summary>${warnings.length} pendientes del plan</summary><ul>${warnings.map(message=>`<li>${esc(message)}</li>`).join('')}</ul></details>`:''}`;
+      host.querySelector('[data-draft-edit-all]')?.addEventListener('click',()=>{try{readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return;}focusedPair=null;renderEditorPlan();});
       host.querySelectorAll('[data-draft-route]').forEach(input=>input.addEventListener('change',()=>{
         const route=workPlan.candidates[Number(input.dataset.draftRoute)];
         try {readTransferEdits();}catch(error){input.checked=workIds.includes(route.id);status(error.message,true);return;}
@@ -264,6 +268,7 @@
       }));
       const routePairs=list(workPlan.routePairs),travel=overlay.querySelector('[data-draft-travel]');
       travel.innerHTML=routePairs.length?`<details><summary>Tiempos y cercanía entre lugares · ${routePairs.length} rutas</summary><p>Indique minutos reales de traslado y preparación. La distancia es opcional; no se convierte automáticamente en tiempo de viaje ni considera tráfico.</p>${routePairs.map((route,index)=>{
+        if(focusedPair){const from=workEvents.find(event=>event.id===focusedPair.fromEventId),to=workEvents.find(event=>event.id===focusedPair.toEventId);if(pairKey(route)!==pairKey({fromPlace:from?.place,toPlace:to?.place}))return '';}
         const manual=workEstimates.find(entry=>pairKey(entry)===pairKey(route));
         return `<div class="equipment-draft-travel-row"><div><strong>${esc(routeLabel(route))}</strong>${navigationLink(route)}</div><label>Traslado (min)<input type="number" min="0" step="1" data-draft-travel="${index}" data-draft-original="${esc(manual?.travelMinutes??route.travelMinutes??'')}" value="${esc(manual?.travelMinutes??route.travelMinutes??'')}"></label><label>Desmontaje / preparación (min)<input type="number" min="0" step="1" data-draft-handling="${index}" data-draft-original="${esc(manual?.handlingMinutes??route.handlingMinutes??'')}" value="${esc(manual?.handlingMinutes??route.handlingMinutes??'')}"></label><label>Distancia vial (km, opcional)<input type="number" min="0" step="any" data-draft-distance="${index}" data-draft-original="${esc(manual?.distanceKm??route.distanceKm??'')}" value="${esc(manual?.distanceKm??route.distanceKm??'')}"></label><button type="button" data-draft-confirm-time="${index}" ${workBusy?'disabled':''}>Confirmar tiempo</button></div>`;
       }).join('')}</details>`:'';
@@ -277,7 +282,27 @@
       const apply=overlay.querySelector('[data-draft-apply]');if(apply)apply.disabled=workBusy||list(workPlan.invalidSelections).length>0;
     }
     function presentation() { return root.EquipmentTransferPresentation || root.window?.EquipmentTransferPresentation; }
-    function briefView() {return presentation()?.build?.({...workPlan,reviewedOriginEventIds:[...workReviewedOrigins]},workEvents);}
+    function briefView() {return presentation()?.build?.({...workPlan,reviewedOriginEventIds:[...workReviewedOrigins]},workEvents,{includeAlternatives:true});}
+    function cardRoutes(card) {return list(workPlan?.candidates).filter(route=>route.fromEventId===card.fromEventId&&route.toEventId===card.toEventId);}
+    function cardIsSelected(card) {return cardRoutes(card).some(route=>workIds.includes(route.id))||card.status==='confirmed';}
+    async function togglePair(card) {
+      if(!card||workBusy||confirmation)return;
+      try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);renderPlan();return;}
+      if(cardIsSelected(card)) {
+        const remove=new Set(cardRoutes(card).map(route=>route.id));workIds=workIds.filter(id=>!remove.has(id));workReviewedOrigins.add(card.fromEventId);
+        if(originDestinations(workIds,workPlan.candidates,card.fromEventId).length<=1)workSplitOrigins=workSplitOrigins.filter(id=>id!==card.fromEventId);
+        return recalculate(false);
+      }
+      if(card.needsVerification)return verifyVisibleRecommendations([card],false,true);
+      if(await selectVisibleRecommendations([card],true))status('Trasiego seleccionado en el borrador. Guarde y aplique para actualizar el resumen.');
+    }
+    function openPairEditor(card) {
+      if(!card||workBusy||confirmation)return;
+      try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return;}
+      focusedPair={fromEventId:card.fromEventId,toEventId:card.toEventId,fromLabel:card.fromLabel,toLabel:card.toLabel};
+      if(!editorOpen)toggleEditor();else renderEditorPlan();
+      overlay?.querySelector('[data-draft-editor]')?.scrollIntoView?.({block:'start',behavior:'smooth'});
+    }
     function renderPlan() {
       if(!overlay)return;
       overlay.querySelectorAll('[data-draft-download]').forEach(button=>{button.disabled=workBusy||!workPlan||typeof options.onDownload!=='function'||list(workPlan.invalidSelections).length>0;});
@@ -285,14 +310,21 @@
       const helper=presentation();
       if(!workPlan){host.innerHTML='<p>Calculando recomendaciones de trasiego…</p>';total.textContent=`Tienes ${workEvents.length} eventos`;overlay.querySelector('[data-draft-apply]').disabled=true;if(editorOpen)renderEditorPlan();return;}
       if(!helper?.build){host.innerHTML='<p>No se pudo mostrar el trasiego. Actualice la página para cargar la versión actual.</p>';overlay.querySelector('[data-draft-apply]').disabled=true;overlay.querySelectorAll('[data-draft-download]').forEach(button=>{button.disabled=true;});return;}
-      const view=briefView();
-      total.textContent=`Tienes ${view.eventCount} ${view.eventCount===1?'evento':'eventos'}`;
+      const view=briefView(),cards=list(view.cards);
+      const selectedCount=cards.filter(card=>cardIsSelected(card)).length;
+      total.textContent=`Tienes ${view.eventCount} ${view.eventCount===1?'evento':'eventos'} · ${cards.length} ${cards.length===1?'trasiego disponible':'trasiegos disponibles'} · ${selectedCount} ${selectedCount===1?'seleccionado':'seleccionados'}`;
       const equipment=items=>list(items).length?`<ul>${list(items).map(item=>`<li><strong>${esc(item.quantity)} ×</strong> <span>${esc(item.description)}</span>${item.note?`<small class="equipment-draft-item-note">${esc(item.note)}</small>`:''}</li>`).join('')}</ul>`:'<p>Ninguno.</p>';
-      host.innerHTML=list(view.cards).length?list(view.cards).map((card,index)=>`<article class="equipment-draft-recommendation ${card.status==='verify'?'needs-review':''}" data-draft-recommendation="${esc(card.id)}"><div class="equipment-draft-recommendation-heading"><h3><span>${esc(card.fromLabel)} · ${esc(card.fromDayLabel)}</span><span aria-hidden="true">→</span><span>${esc(card.toLabel)} · ${esc(card.toDayLabel)}</span></h3><strong class="equipment-draft-coincidence">${esc(card.percentageLabel)}${card.percentage===null?'':' de coincidencia'}</strong></div><p>${esc(card.recommendation)}</p>${card.needsVerification?`<p><button type="button" data-draft-review-recommendation="${index}" ${workBusy?'disabled':''}>Verificar y agregar este trasiego</button></p>`:''}<div class="equipment-draft-equipment-lists"><section><h4>Equipo que se utilizará</h4>${equipment(card.usedItems)}</section><section><h4>Equipo que no se utilizará</h4>${equipment(card.unusedItems)}</section>${card.showAdditionalItems===false?'':`<section class="equipment-draft-additional"><h4>Equipo adicional para completar el evento</h4>${card.additionalExplanation?`<p class="equipment-draft-additional-note">${esc(card.additionalExplanation)}</p>`:''}${equipment(card.additionalItems)}</section>`}</div></article>`).join(''):`<p>${esc(view.pendingMessage||'No hay un trasiego recomendado con los datos actuales.')}</p>`;
+      host.innerHTML=cards.length?`<p class="equipment-draft-pair-help">Se comparan todos los eventos del día siguiente, según su fecha de montaje. Marque los trasiegos que desea; elegir otro destino del mismo origen sustituye la elección anterior.</p>${cards.map((card,index)=>{
+        const selected=cardIsSelected(card),selectable=card.status!=='confirmed'&&(card.selectable!==false||card.needsVerification||selected);
+        return `<article class="equipment-draft-recommendation ${card.needsVerification?'needs-review':''} ${selected?'is-selected':''}" data-draft-recommendation="${esc(card.id)}"><div class="equipment-draft-recommendation-heading"><label class="equipment-draft-pair-choice"><input type="checkbox" data-draft-pair="${index}" aria-label="Seleccionar trasiego ${esc(card.fromLabel)} a ${esc(card.toLabel)}" ${selected?'checked':''} ${workBusy||!selectable?'disabled':''}><span><span class="equipment-draft-pair-title">${esc(card.fromLabel)} · ${esc(card.fromDayLabel)}</span><span aria-hidden="true">→</span><span class="equipment-draft-pair-title">${esc(card.toLabel)} · ${esc(card.toDayLabel)}</span></span></label><strong class="equipment-draft-coincidence">${esc(card.percentageLabel)}${card.percentage===null?'':' de coincidencia'}</strong></div><div class="equipment-draft-pair-actions"><strong class="equipment-draft-pair-state">${card.status==='confirmed'?'Trasiego confirmado':selected?'Seleccionado':card.needsVerification?'Pendiente de verificar traslado':card.selectable===false?'Sin unidades propias disponibles':card.recommended?'Mayor coincidencia recomendada':'Alternativa disponible'}</strong><button type="button" data-draft-edit-pair="${index}" ${workBusy?'disabled':''}>Editar este trasiego</button><button type="button" data-draft-unused-pair="${index}" ${workBusy||typeof options.onDownload!=='function'?'disabled':''}>PDF de equipo no utilizado</button></div><p>${esc(card.recommendation)}</p>${card.needsVerification?`<p><button type="button" data-draft-review-recommendation="${index}" ${workBusy?'disabled':''}>Verificar y agregar este trasiego</button></p>`:''}<details class="equipment-draft-pair-equipment" ${selected||card.recommended?'open':''}><summary>Ver equipo del trasiego</summary><div class="equipment-draft-equipment-lists"><section><h4>Equipo que se utilizará</h4>${equipment(card.usedItems)}</section>${card.showUnusedItems===false?'':`<section><h4>Equipo que no se utilizará</h4>${card.unusedExplanation?`<p class="equipment-draft-additional-note">${esc(card.unusedExplanation)}</p>`:''}${equipment(card.unusedItems)}</section>`}${card.showAdditionalItems===false?'':`<section class="equipment-draft-additional"><h4>Equipo adicional para completar el evento</h4>${card.additionalExplanation?`<p class="equipment-draft-additional-note">${esc(card.additionalExplanation)}</p>`:''}${equipment(card.additionalItems)}</section>`}</div></details></article>`;
+      }).join('')}`:`<p>${esc(view.pendingMessage||'No hay un trasiego recomendado con los datos actuales.')}</p>`;
+      host.querySelectorAll('[data-draft-pair]').forEach(input=>input.addEventListener('change',()=>togglePair(cards[Number(input.dataset.draftPair)])));
+      host.querySelectorAll('[data-draft-unused-pair]').forEach(button=>button.addEventListener('click',()=>downloadReport('unused',button,{fromEventId:cards[Number(button.dataset.draftUnusedPair)].fromEventId,toEventId:cards[Number(button.dataset.draftUnusedPair)].toEventId})));
+      host.querySelectorAll('[data-draft-edit-pair]').forEach(button=>button.addEventListener('click',()=>openPairEditor(cards[Number(button.dataset.draftEditPair)])));
       host.querySelectorAll('[data-draft-review-recommendation]').forEach(button=>button.addEventListener('click',()=>{
         if(workBusy||confirmation)return;
         try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return;}
-        return verifyVisibleRecommendations([view.cards[Number(button.dataset.draftReviewRecommendation)]]);
+        return verifyVisibleRecommendations([cards[Number(button.dataset.draftReviewRecommendation)]],false,true);
       }));
       const apply=overlay.querySelector('[data-draft-apply]');apply.textContent='Guardar y aplicar trasiego';apply.disabled=workBusy||list(workPlan.invalidSelections).length>0;
       if(editorOpen)renderEditorPlan();
@@ -302,7 +334,7 @@
       const host=overlay.querySelector('[data-draft-editor]'),button=overlay.querySelector('[data-draft-toggle-editor]');
       if(editorOpen){host.hidden=true;editorOpen=false;button.textContent='Editar trasiego';button.setAttribute?.('aria-expanded','false');return;}
       editorOpen=true;host.hidden=false;button.textContent='Ocultar edición';button.setAttribute?.('aria-expanded','true');
-      if(host.querySelector('[data-draft-event]'))return;
+      if(host.querySelector('[data-draft-event]')){renderEditorPlan();return;}
       host.innerHTML=`<details class="equipment-draft-events" ${workEvents.some(event=>!event.mapUrl||!event.startAt||!event.endAt||!event.equipmentInAt||event.setupApplies!==false&&!event.setupAt)?'open':''}><summary>Horarios, lugares y Google Maps de los eventos</summary><p>El equipo se libera al finalizar o al desmontaje programado, si es posterior; debe llegar antes del montaje. El regreso a bodega permite comprobar otras reservas. Use horarios de Guatemala. Pegue la ubicación de Google Maps y confirme los minutos entre lugares; el enlace no proporciona tráfico ni tiempos automáticos.</p>${workEvents.map((event,index)=>`<fieldset><legend>${esc(event.place||event.name||'Evento')} · ${esc(dateLabelForModal(event.date))}</legend><label>Ubicación<input data-draft-event="${index}" data-draft-field="place" value="${esc(event.place||'')}"></label><label>Ubicación en Google Maps (opcional)<input type="url" inputmode="url" data-draft-event="${index}" data-draft-field="mapUrl" placeholder="https://www.google.com/maps/..." value="${esc(event.mapUrl||'')}"></label><label class="equipment-draft-check"><input type="checkbox" data-draft-event="${index}" data-draft-field="setupApplies" ${event.setupApplies!==false?'checked':''}>Requiere montaje</label>${[['setupAt','Montaje'],['startAt','Inicio del evento'],['endAt','Finalización'],['teardownAt','Desmontaje (opcional)'],['equipmentInAt','Regreso a bodega']].map(([field,label])=>`<label>${label}<input type="datetime-local" data-draft-event="${index}" data-draft-field="${field}" value="${esc(localTime(event[field]))}"></label>`).join('')}</fieldset>`).join('')}<button type="button" data-draft-recalculate>Recalcular con estos datos</button></details><div data-draft-calendar></div><div data-draft-substitutions></div><div data-draft-travel></div><div class="equipment-draft-select"><button type="button" data-draft-select-all>Elegir destinos recomendados</button><button type="button" data-draft-select-none>Quitar todos los trasiegos</button></div><div data-draft-edit-routes></div>`;
       overlay.querySelector('[data-draft-recalculate]').addEventListener('click',()=>recalculate(false));
       overlay.querySelector('[data-draft-select-all]').addEventListener('click',()=>recalculate(true));
@@ -371,7 +403,7 @@
       } catch(error){if(overlay&&version===modalVersion){workPlan=null;status(error.message,true);}return false;}
       finally{if(overlay&&version===modalVersion){setBusy(false);renderPlan();}}
     }
-    async function downloadReport(mode,button) {
+    async function downloadReport(mode,button,reportPair=null) {
       if(!overlay||workBusy||confirmation||typeof options.onDownload!=='function')return;
       const version=modalVersion;
       const current=()=>!!overlay&&version===modalVersion&&allowed()&&sourceKey()===openedSourceKey;
@@ -382,11 +414,11 @@
       if(!current()){if(overlay&&version===modalVersion)status('El plan cambió durante el cálculo. Cierre y vuelva a abrir el trasiego antes de descargar.',true);return;}
       const request={...copy(bridge.range?.()||{}),events:copy(workEvents),selectedTransferIds:[...workIds],transferEdits:copy(workEdits),
         routeEstimates:estimates(workEstimates),splitAuthorizedOrigins:[...workSplitOrigins],reviewedOriginEventIds:[...workReviewedOrigins],
-        reportSnapshotId:workPlan.snapshotId,mode,format:'pdf'};
+        reportSnapshotId:workPlan.snapshotId,mode:mode==='unused'?'transfer':mode,...(mode==='unused'?{transferReportView:'unused',...(reportPair?{transferReportPair:copy(reportPair)}:{})}:{}),format:'pdf'};
       const controller=typeof root.AbortController==='function'?new root.AbortController():null;
-      workDownload=controller;setBusy(true);status(mode==='completion'?'Preparando el PDF de equipo pendiente…':'Preparando el PDF de trasiego…');
+      workDownload=controller;setBusy(true);status(mode==='completion'?'Preparando el PDF de equipo pendiente…':mode==='unused'?'Preparando el PDF de equipo no utilizado…':'Preparando el PDF de trasiego…');
       try {
-        const result=await options.onDownload(mode,button,request,{signal:controller?.signal,isCurrent:current});
+        const result=await options.onDownload(request.mode,button,request,{signal:controller?.signal,isCurrent:current});
         if(!current()){if(overlay&&version===modalVersion)status('El plan cambió durante la descarga. Cierre y vuelva a abrir el trasiego antes de generar el PDF.',true);return;}
         status(result?.ok?'PDF descargado. No se aplicaron cambios ni se confirmaron reservas.':result?.message||'No se pudo descargar el PDF. Sus cambios del borrador se conservan.',!result?.ok);
         return result;
@@ -412,7 +444,7 @@
     }
     function close() {
       workDownload?.abort();workDownload=null;
-      modalVersion++;confirmation?.remove();confirmation=null;overlay?.remove();overlay=null;workEvents=null;workIds=[];workEdits=[];workEstimates=[];workSplitOrigins=[];workReviewedOrigins=new Set();workPlan=null;workBusy=false;editorOpen=false;lastFocus?.focus?.();
+      modalVersion++;confirmation?.remove();confirmation=null;overlay?.remove();overlay=null;workEvents=null;workIds=[];workEdits=[];workEstimates=[];workSplitOrigins=[];workReviewedOrigins=new Set();workPlan=null;workBusy=false;editorOpen=false;focusedPair=null;lastFocus?.focus?.();
     }
     function reset() {
       // A new plan must not inherit a pending response or an accepted choice
@@ -462,16 +494,19 @@
       }catch(error){if(overlay&&version===modalVersion)status(error.message,true);}
       finally{if(overlay&&version===modalVersion){setBusy(false);renderPlan();}}
     }
-    async function selectVisibleRecommendations(cards) {
+    async function selectVisibleRecommendations(cards,replaceOrigins=false) {
       // The short report may show a conditional match before its directed
       // travel time is reviewed. Only the displayed pairs may become a choice;
       // a percentage is never itself an inventory or rental credit.
-      if(!await recalculate(false))return false;
-      if(!overlay)return false;
+      const version=modalVersion,before={ids:[...workIds],edits:copy(workEdits),splitOrigins:[...workSplitOrigins]};
+      if(replaceOrigins){const origins=new Set(cards.map(card=>card.fromEventId)),remove=new Set(list(workPlan?.candidates).filter(route=>origins.has(route.fromEventId)&&!cards.some(card=>card.fromEventId===route.fromEventId&&card.toEventId===route.toEventId)).map(route=>route.id));workIds=workIds.filter(id=>!remove.has(id));workSplitOrigins=workSplitOrigins.filter(id=>!origins.has(id));}
+      const restore=async message=>{if(!overlay||version!==modalVersion)return false;workIds=before.ids;workEdits=before.edits;workSplitOrigins=before.splitOrigins;await recalculate(false);if(overlay&&version===modalVersion)status(message,true);return false;};
+      if(!await recalculate(false))return replaceOrigins?restore('No se pudo cambiar el destino. Se conserva su selección anterior.'):false;
+      if(!overlay||version!==modalVersion)return false;
       const chosen=[];
       for(const card of cards){
         const bundle=list(workPlan.routeBundles).find(entry=>entry.fromEventId===card.fromEventId&&entry.toEventId===card.toEventId&&entry.status==='ready');
-        if(!bundle){status('La ruta propuesta todavía no es viable. Revise sus horarios y minutos de traslado en Editar trasiego. No se aplicó ningún cambio.',true);return false;}
+        if(!bundle)return restore('La ruta propuesta todavía no es viable. Revise sus horarios y minutos de traslado en Editar trasiego. No se aplicó ningún cambio.');
         const shown=new Map(list(card.usedItems).map(item=>[item.warehouseInventoryId,Number(item.quantity)]));
         const routes=list(workPlan.candidates).filter(route=>route.fromEventId===card.fromEventId&&route.toEventId===card.toEventId&&!route.requiresManualReview&&editFor(route)?.quantity!==0);
         const additions=routes.flatMap(route=>{
@@ -479,7 +514,7 @@
           const amount=Math.min(Number(route.maxQuantity??route.quantity),shown.get(route.warehouseInventoryId)||0,edited===undefined?Infinity:Number(edited));
           return amount>0?[{route,quantity:amount}]:[];
         });
-        if(!additions.length){status('No hay unidades propias disponibles para aplicar la ruta propuesta. Revise las existencias y las demás reservas. No se aplicó ningún cambio.',true);return false;}
+        if(!additions.length)return restore('No hay unidades propias disponibles para aplicar la ruta propuesta. Revise las existencias y las demás reservas. No se aplicó ningún cambio.');
         chosen.push(...additions);
       }
       for(const {route,quantity} of chosen){
@@ -490,13 +525,14 @@
         workReviewedOrigins.add(route.fromEventId);
       }
       renderPlan();
-      if(!await recalculate(false))return false;
+      if(!await recalculate(false))return replaceOrigins?restore('El inventario actual no permite cambiar el destino. Se conserva su selección anterior.'):false;
+      if(!overlay||version!==modalVersion)return false;
       if(!cards.every(card=>list(workPlan.selectedTransfers).some(route=>route.fromEventId===card.fromEventId&&route.toEventId===card.toEventId))){
-        status('El inventario actual no permite aplicar toda la propuesta. Revise el trasiego antes de continuar. No se guardó ningún cambio.',true);return false;
+        return restore('El inventario actual no permite aplicar toda la propuesta. Revise el trasiego antes de continuar. No se guardó ningún cambio.');
       }
       return true;
     }
-    function verifyVisibleRecommendations(cards) {
+    function verifyVisibleRecommendations(cards,applyAfter=true,replaceOrigins=false) {
       if(!overlay||confirmation)return;
       const version=modalVersion,targets=cards.filter(card=>card.needsVerification),pairs=targets.map(card=>{
         const bundle=list(workPlan.routeBundles).find(entry=>entry.fromEventId===card.fromEventId&&entry.toEventId===card.toEventId);
@@ -520,7 +556,7 @@
             return {fromPlace:pair.fromPlace,toPlace:pair.toPlace,travelMinutes:Number(travel),handlingMinutes:Number(handling),...(distance===''?{}:{distanceKm:Number(distance)})};
           });
           dismissConfirmation();workEstimates=mergeEstimates(workEstimates,next);
-          if(await selectVisibleRecommendations(cards))apply(true);
+          if(await selectVisibleRecommendations(cards,replaceOrigins)){if(applyAfter)apply(true);else status('Trasiego verificado y seleccionado en el borrador. Guarde y aplique para actualizar el resumen.');}
         }catch(error){if(isCurrent())activeConfirmation.querySelector('[data-draft-verify-status]').textContent=error.message;else if(overlay&&version===modalVersion)status(error.message,true);}
       });
       confirmation.querySelector('[data-draft-verify-travel]')?.focus?.();
@@ -529,7 +565,7 @@
       if(workBusy||confirmation||!workPlan||list(workPlan.invalidSelections).length)return;
       try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return;}
       if(!verified){
-        const cards=list(briefView()?.cards).filter(card=>['verify','recommended'].includes(card.status));
+        const cards=list(briefView()?.cards).filter(card=>['verify','recommended'].includes(card.status)&&card.recommended!==false&&!workReviewedOrigins.has(card.fromEventId));
         if(!workIds.length&&cards.some(card=>card.needsVerification))return verifyVisibleRecommendations(cards);
         const ready=cards.filter(card=>!card.needsVerification);
         if(ready.length&&!await selectVisibleRecommendations(ready))return;
@@ -545,7 +581,7 @@
       workEvents=currentEvents();if(!workEvents.length){options.onStatus?.('Cargue al menos un evento con equipo.');return;}
       workIds=[...committedIds];workEstimates=copy(committedEstimates);workEdits=copy(committedEdits);workSplitOrigins=[...committedSplitOrigins];openedSourceKey=sourceKey();lastFocus=doc.activeElement;
       workReviewedOrigins=new Set(reviewedOriginsFor(workEvents));initialDraftKey=draftKey();
-      overlay=doc.createElement('div');overlay.className='equipment-draft-overlay';overlay.innerHTML=`<section role="dialog" aria-modal="true" aria-labelledby="equipmentDraftTransferTitle" class="equipment-draft-dialog"><header><div><h2 id="equipmentDraftTransferTitle">Generar trasiego</h2></div><button type="button" data-draft-close aria-label="Cerrar sin aplicar">×</button></header><div class="equipment-draft-body"><p class="equipment-draft-event-count" data-draft-totals></p><div data-draft-routes></div><button type="button" data-draft-toggle-editor aria-expanded="false" aria-controls="equipmentDraftTransferEditor">Editar trasiego</button><div id="equipmentDraftTransferEditor" data-draft-editor hidden></div></div><footer><p role="status" aria-live="polite" data-draft-status></p><div><button type="button" data-draft-close>Cancelar</button><button type="button" data-draft-download="transfer" disabled>Descargar PDF de trasiego</button><button type="button" data-draft-download="completion" disabled>PDF de equipo pendiente</button><button type="button" data-draft-apply disabled>Guardar y aplicar trasiego</button></div></footer></section>`;
+      overlay=doc.createElement('div');overlay.className='equipment-draft-overlay';overlay.innerHTML=`<section role="dialog" aria-modal="true" aria-labelledby="equipmentDraftTransferTitle" class="equipment-draft-dialog"><header><div><h2 id="equipmentDraftTransferTitle">Generar trasiego</h2></div><button type="button" data-draft-close aria-label="Cerrar sin aplicar">×</button></header><div class="equipment-draft-body"><p class="equipment-draft-event-count" data-draft-totals></p><div data-draft-routes></div><button type="button" data-draft-toggle-editor aria-expanded="false" aria-controls="equipmentDraftTransferEditor">Editar trasiego</button><div id="equipmentDraftTransferEditor" data-draft-editor hidden></div></div><footer><p role="status" aria-live="polite" data-draft-status></p><div><button type="button" data-draft-close>Cancelar</button><button type="button" data-draft-download="transfer" disabled>Descargar PDF de trasiego</button><button type="button" data-draft-download="completion" disabled>PDF de equipo pendiente</button><button type="button" data-draft-download="unused" disabled>PDF de equipo no utilizado</button><button type="button" data-draft-apply disabled>Guardar y aplicar trasiego</button></div></footer></section>`;
       doc.body.append(overlay);
       overlay.querySelectorAll('[data-draft-close]').forEach(button=>button.addEventListener('click',close));
       overlay.querySelector('[data-draft-apply]').addEventListener('click',()=>apply());

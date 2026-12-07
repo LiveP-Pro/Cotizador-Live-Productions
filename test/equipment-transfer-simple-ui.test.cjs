@@ -12,9 +12,9 @@ function sixEvents(){
 function inventory(){return {savedAt:'fuente-sintética-actual',state:{items:['consola','base','a','b','c','d'].map(id=>({id,name:`Referencia ${id}`,quantity:2,itemType:'equipo'})),movements:[]}};}
 function setup(){const h=harness({events:sixEvents(),estimates:[{fromPlace:'Lugar origen',toPlace:'Lugar destino',travelMinutes:60,handlingMinutes:30,distanceKm:12}]});h.setStock(inventory());return h;}
 
-test('al abrir trasiego muestra sólo seis eventos y la recomendación con días, porcentaje y tres listas',async()=>{
+test('al abrir trasiego muestra seis eventos y permite elegir la recomendación con días, porcentaje y tres listas',async()=>{
  const h=setup(),before=copy(h.events()),stock=copy(h.stock());await h.api.show();
- assert.equal(h.get('[data-draft-totals]').textContent,'Tienes 6 eventos');
+ assert.equal(h.get('[data-draft-totals]').textContent,'Tienes 6 eventos · 1 trasiego disponible · 1 seleccionado');
  const cards=h.modal().querySelectorAll('[data-draft-recommendation]');assert.equal(cards.length,1);
  const card=cards[0];assert.match(card.textContent,/Evento origen/);assert.match(card.textContent,/jueves 26\/11\/2026/);
  assert.match(card.textContent,/Montaje · Evento destino/);assert.match(card.textContent,/viernes 27\/11\/2026/);assert.match(card.textContent,/% de coincidencia/);
@@ -23,7 +23,11 @@ test('al abrir trasiego muestra sólo seis eventos y la recomendación con días
  assert.match(sections[1].textContent,/Equipo que no se utilizará/);assert.match(sections[1].textContent,/Referencia base/);
  assert.match(sections[2].textContent,/Equipo adicional para completar el evento/);assert.match(sections[2].textContent,/Referencia consola/);assert.match(sections[2].textContent,/1 ×/);
  assert.equal(h.get('[data-draft-editor]').children.length,0,'el editor grande ni siquiera se monta al abrir');
- assert.equal(h.modal().querySelectorAll('input,textarea,table,summary').length,0);
+ assert.equal(h.modal().querySelectorAll('[data-draft-pair]').length,1);
+ assert.equal(card.querySelector('[data-draft-pair]').checked,true);
+ assert.equal(h.modal().querySelectorAll('textarea,table').length,0);
+ assert.ok(h.modal().querySelectorAll('input').every(input=>input.attributes.type==='checkbox'));
+ assert.equal(card.querySelectorAll('summary').length,1);
  assert.doesNotMatch(h.modal().textContent,/Resumen de equipo|Renta con esta selección|Compra pendiente|Calendario operativo|Comparar orígenes|Comparar destinos|Nota fuente conservada/);
  assert.deepEqual(h.events(),before);assert.deepEqual(h.stock(),stock);assert.equal(h.updates.length,0);
 });

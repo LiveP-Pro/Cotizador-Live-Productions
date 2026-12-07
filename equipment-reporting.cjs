@@ -217,6 +217,16 @@ function outsideReservationConflicts(events, details, inventory, storedEvents) {
 function createEquipmentReportModel(payload, inventory, options = {}) {
   if (!payload || !Array.isArray(payload.events) || !payload.events.length) throw invalid("Cargue al menos un evento para descargar el reporte.");
   if (!inventory || !Array.isArray((inventory.state || inventory).items)) throw invalid("No se pudo consultar el inventario activo de Contabilidad de Equipo.");
+  if (payload.transferReportView !== undefined && payload.transferReportView !== "unused") throw invalid("La vista del reporte de trasiego no es válida.");
+  const transferReportView = payload.transferReportView || "";
+  let transferReportPair;
+  if (payload.transferReportPair !== undefined) {
+    const pair = payload.transferReportPair;
+    if (transferReportView !== "unused" || !pair || typeof pair !== "object" || Array.isArray(pair)
+      || [pair.fromEventId, pair.toEventId].some(id => typeof id !== "string" || !id.trim() || id.length > 240)
+      || pair.fromEventId === pair.toEventId) throw invalid("El trasiego solicitado para el reporte no es válido.");
+    transferReportPair = { fromEventId: pair.fromEventId.trim(), toEventId: pair.toEventId.trim() };
+  }
   for (const field of ["from", "to"]) {
     if (payload[field] && (typeof payload[field] !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(payload[field]) || !Number.isFinite(localTime(`${payload[field]}T00:00`)))) throw invalid("El período del reporte no es válido.");
   }
@@ -239,6 +249,9 @@ function createEquipmentReportModel(payload, inventory, options = {}) {
     return validated;
   }).filter(event => event.status !== "cancelled");
   if (!events.length) throw invalid("No hay eventos activos para descargar.");
+  if (transferReportPair && [transferReportPair.fromEventId, transferReportPair.toEventId].some(id => !events.some(event => event.id === id))) {
+    throw invalid("El trasiego solicitado ya no pertenece a los eventos actuales. Vuelva a calcular el plan.");
+  }
   require("./equipment-draft-logistics.js").assertUniquePlanEvents(events);
   // UI review, HTML, PDF and Excel use the same calculation. Only IDs are
   // accepted from the browser with optional quantity/note edits. Their upper
@@ -390,7 +403,7 @@ function createEquipmentReportModel(payload, inventory, options = {}) {
     pending.push({ kind: "PLAN", eventId: "", event: list(row.events).map(event => event.place || event.name || event.eventId).join("; "),
       description: row.description, quantity: row.demand, reason: list(item.reasons).join(" ") || item.reason || "Revise los datos del plan antes de cerrar este pedido.", sourceRefs: row.sourceRefs });
   }
-  return { provisional: true, disclaimer: DISCLAIMER, createdAt: options.createdAt || new Date().toISOString(), from: payload.from || "", to: payload.to || "",
+  return { provisional: true, disclaimer: DISCLAIMER, createdAt: options.createdAt || new Date().toISOString(), from: payload.from || "", to: payload.to || "", transferReportView, transferReportPair,
     inventorySavedAt: inventory.savedAt || "", events, rows, stocks, details, sourceCells, preservedRows, pending, externalReservationConflicts,
     rental: rows.filter(row => row.action === "RENTA" && row.shortage > 0), purchase: rows.filter(row => row.action === "COMPRA" && row.shortage > 0),
     counts: { events: events.length, equipmentRows: details.length, zeroQuantityRows: details.filter(row => row.quantity === 0).length, sourceCells: sourceCells.length, references: rows.length },
@@ -726,15 +739,43 @@ function renderTruckManifest(model) {
   return rows.length ? `<section class="truck-manifest"><h2>Preparar el camión para el siguiente evento</h2><p>Estas sugerencias agrupan equipo compatible y comparan ubicaciones y horarios. La distancia de coordenadas es en línea recta; el tiempo de viaje debe revisarse por carretera. La carga adicional se comprueba desde la salida del primer evento y no modifica sus cuadros, reservas, renta ni compra. Confirme la carga con bodega antes de salir.</p><div class="table-scroll">${reportTable(['Cargar / salir de', 'Para el evento', 'Acción', 'Equipo', 'Cantidad', 'Indicación', 'Cercanía'], rows)}</div></section>` : '';
 }
 function renderEquipmentTransferReportHtml(model) {
+  if (model.transferReportView === "unused") return renderEquipmentUnusedTransferReportHtml(model);
   const presentation = EquipmentTransferPresentation.build(model);
   const itemsTable = (items, empty) => items.length
     ? reportTable(["Cantidad", "Equipo"], items.map(item => [item.quantity, item.note ? `${item.description} · ${item.note}` : item.description]), "transfer-items")
     : `<p class="empty">${html(empty)}</p>`;
   const completion = card => card.showAdditionalItems === false ? "" : `<section class="destination-completion"><h3>Equipo adicional para completar el evento</h3>${card.additionalExplanation ? `<p>${html(card.additionalExplanation)}</p>` : ""}${itemsTable(card.additionalItems || [], "No hace falta equipo adicional para este evento.")}</section>`;
-  const cards = presentation.cards.map(card => `<section class="transfer-card"><header><h2>${html(card.fromLabel)} → ${html(card.toLabel)}</h2><p class="days">${html(card.fromDayLabel)} → ${html(card.toDayLabel)}</p><p class="recommendation">${html(card.recommendation)}</p><p class="coincidence">Coincidencia de equipo: <strong>${html(card.percentageLabel)}</strong></p></header><h3>Equipo que se utilizará</h3>${itemsTable(card.usedItems, "No hay equipo asignado a este trasiego.")}<h3>Equipo que no se utilizará en el destino</h3>${itemsTable(card.unusedItems, "Todo el equipo del origen coincide con el destino.")}${completion(card)}</section>`).join("");
+  const unused = card => card.showUnusedItems === false ? "" : `<h3>Equipo que no se utilizará en el destino</h3>${list(card.unusedDestinations).length > 1 ? `<p>Saldo del origen después de los trasiegos hacia: ${html(card.unusedDestinations.join("; "))}.</p>` : ""}${itemsTable(card.unusedItems, "No queda equipo del origen fuera del trasiego mostrado.")}`;
+  const cards = presentation.cards.map(card => `<section class="transfer-card"><header><h2>${html(card.fromLabel)} → ${html(card.toLabel)}</h2><p class="days">${html(card.fromDayLabel)} → ${html(card.toDayLabel)}</p><p class="recommendation">${html(card.recommendation)}</p><p class="coincidence">Coincidencia de equipo: <strong>${html(card.percentageLabel)}</strong></p></header><h3>Equipo que se utilizará</h3>${itemsTable(card.usedItems, "No hay equipo asignado a este trasiego.")}${unused(card)}${completion(card)}</section>`).join("");
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Trasiego de equipo · Live Productions</title><style>
   @page{size:letter portrait;margin:14mm}*{box-sizing:border-box}body{margin:0;background:#fff;color:#172638;font:13px Arial,sans-serif;line-height:1.45}.equipment-pdf-document{max-width:1000px;padding:24px;margin:auto}.brand{font-size:11px;letter-spacing:2px;color:#52647a;font-weight:700}h1{font-size:26px;margin:8px 0}h2{font-size:19px;margin:0 0 6px}h3{font-size:14px;margin:18px 0 6px}.event-count{font-size:15px;color:#52647a}.transfer-card{margin:24px 0;padding:18px;border:1px solid #d9e2eb;border-radius:8px}.days{font-weight:700;margin:4px 0}.recommendation{margin:8px 0}.coincidence{font-size:15px;margin:8px 0}.pending{border-left:3px solid #b58b28;padding:9px 12px;background:#fff9ea}.empty{color:#52647a}table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0}thead{display:table-header-group}th,td{padding:8px;border-bottom:1px solid #d9e2eb;text-align:left;overflow-wrap:anywhere}th{background:#18324f;color:#fff}th:first-child{width:18%}.number{text-align:right}tr{break-inside:avoid}h2,h3{break-after:avoid}header{break-inside:avoid}@media(max-width:600px){.equipment-pdf-document{padding:14px}.transfer-card{padding:12px}h2{font-size:17px}}@media print{body{font-size:10px}.equipment-pdf-document{padding:0}.transfer-card{padding:12px;margin:18px 0;border-radius:0}h2{font-size:16px}th,td{padding:5px}}
   </style></head><body><main class="equipment-pdf-document"><div class="brand">LIVE PRODUCTIONS</div><h1>Trasiego de equipo</h1><p class="event-count">${presentation.eventCount} eventos analizados</p>${cards}${presentation.pendingMessage ? `<p class="pending">${html(presentation.pendingMessage)}</p>` : ""}</main></body></html>`;
+}
+
+function renderEquipmentUnusedTransferReportHtml(model) {
+  // A global download uses the same chosen/recommended routes as the compact
+  // report. A route-specific download may show the exact reviewed alternative,
+  // without making it a selection or granting any stock/rental credit.
+  const pair = model.transferReportPair;
+  const presentation = EquipmentTransferPresentation.build(model, undefined, { includeAlternatives: Boolean(pair) });
+  const matches = pair ? presentation.cards.filter(card => card.fromEventId === pair.fromEventId && card.toEventId === pair.toEventId) : presentation.cards;
+  if (pair && !matches.length) throw invalid("El trasiego solicitado ya no es una ruta válida del plan actual. Vuelva a calcularlo antes de descargar.");
+  const origins = new Map();
+  for (const card of matches) if (!origins.has(card.fromEventId)) origins.set(card.fromEventId, card);
+  const cards = [...origins.values()].map(card => {
+    // The presentation computes the balance from the current source vector
+    // and edited quantities. Split routes share one balance for the origin;
+    // equipment sent to another chosen destination is never listed twice.
+    const destinations = list(card.unusedDestinations).length ? card.unusedDestinations : [card.toLabel];
+    const conditional = card.unusedExplanation || (["recommended", "verify", "alternative"].includes(card.status) ? "Propuesta provisional: el saldo depende de que se realice este trasiego." : "");
+    const rows = list(card.unusedItems).filter(item => Number.isFinite(Number(item.quantity)) && Number(item.quantity) > 0)
+      .map(item => `<tr><td class="number">${html(item.quantity)}</td><td>${html(item.description)}</td></tr>`).join("");
+    const head = `<h2>${html(card.fromLabel)}</h2><p>${html(card.fromDayLabel)} → ${html(card.toDayLabel)}</p><p>Trasiego hacia: ${html(destinations.join("; "))}</p>`;
+    return `<section class="unused-card">${conditional ? `<p class="conditional">${html(conditional)}</p>` : ""}<table class="unused-items"><colgroup><col style="width:25%"><col style="width:75%"></colgroup><thead><tr><th class="route-heading" colspan="2">${head}</th></tr><tr><th>Cantidad que no se enviará</th><th>Equipo del origen</th></tr></thead><tbody>${rows || '<tr><td colspan="2">No queda equipo del origen fuera de los trasiegos mostrados.</td></tr>'}</tbody></table></section>`;
+  }).join("");
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Equipo que no se utilizará en el trasiego · Live Productions</title><style>
+  @page{size:letter portrait;margin:14mm}*{box-sizing:border-box}body{margin:0;color:#172638;font:13px Arial,sans-serif;line-height:1.45}.equipment-pdf-document{max-width:1000px;margin:auto;padding:24px}.brand{font-weight:700;font-size:11px;letter-spacing:2px;color:#52647a}h1{font-size:25px;margin:8px 0}h2{font-size:18px;margin:0 0 5px}.meta,.empty{color:#52647a}.unused-card{margin:22px 0;break-inside:avoid}.conditional,.pending{padding:9px 12px;background:#fff9ea;border-left:3px solid #b58b28}.conditional{break-after:avoid}table{width:100%;table-layout:fixed;border-collapse:collapse}thead{display:table-header-group}th,td{padding:8px;border-bottom:1px solid #d9e2eb;text-align:left;overflow-wrap:anywhere;vertical-align:top}th{background:#18324f;color:#fff}.route-heading{background:#e7edf4;color:#172638;font-weight:400}.route-heading p{margin:4px 0}.number{text-align:right}tr{break-inside:avoid}.route-heading{break-inside:avoid}@media(max-width:600px){.equipment-pdf-document{padding:14px}}@media print{body{font-size:10px}.equipment-pdf-document{padding:0}h2{font-size:16px}th,td{padding:5px}}
+  </style></head><body><main class="equipment-pdf-document"><div class="brand">LIVE PRODUCTIONS</div><h1>Equipo que no se utilizará en el trasiego</h1><p class="meta">PROVISIONAL · ${presentation.eventCount} eventos analizados · ${matches.length} trasiegos mostrados · Generado: ${html(displayTimestamp(model.createdAt))}</p><p>Equipo del cuadro de origen que no se enviará a los destinos indicados. Se descuentan las cantidades actuales de los trasiegos y sus cambios; cada origen se presenta una sola vez. Este reporte no registra devoluciones, salidas, rentas ni compras.</p>${cards}${!origins.size ? '<p class="empty">No hay trasiegos recomendados o elegidos para calcular este reporte.</p>' : ""}${presentation.pendingMessage ? `<p class="pending">${html(presentation.pendingMessage)}</p>` : ""}</main></body></html>`;
 }
 
 function renderEquipmentCompletionReportHtml(model) {
@@ -862,4 +903,4 @@ function renderEquipmentPlanningReportHtml(model, mode = "transfer") {
   </style></head><body><main class="equipment-pdf-document"><div class="brand">LIVE PRODUCTIONS · REQUERIMIENTO DE EQUIPO</div><h1>${html(titles[mode])}</h1><p class="meta">${model.events.length} eventos · Generado: ${html(displayTimestamp(model.createdAt))} · Inventario consultado: ${html(displayTimestamp(model.inventorySavedAt))}</p><p class="banner">PROPUESTA PROVISIONAL · Plan para organizar el equipo. Revise los horarios y los tiempos de traslado antes de ejecutarlo. Abrir o imprimir este reporte no registra salidas de bodega, rentas ni compras.</p>${performedSection}${content}${mode !== "purchase" ? renderRoutingAnalysis(model) : ""}${renderEquipmentChanges(model)}${pendingSection}<section><h2>Eventos incluidos</h2>${eventsTable}</section>${movementDetail}${assumptions}${sourcePending}${allSourceDetails}</main></body></html>`;
 }
 
-module.exports = { createEquipmentReportModel, createEquipmentTransferReportModel, createEquipmentPlanningReportModel, createEquipmentMasterWorkbook, renderEquipmentReportHtml, renderEquipmentTransferReportHtml, renderEquipmentCompletionReportHtml, renderEquipmentPlanningReportHtml, sourceCellsForEvent, warehouseRows, eventScheduleLabel, DISCLAIMER, TRANSFER_DISCLAIMER };
+module.exports = { createEquipmentReportModel, createEquipmentTransferReportModel, createEquipmentPlanningReportModel, createEquipmentMasterWorkbook, renderEquipmentReportHtml, renderEquipmentTransferReportHtml, renderEquipmentUnusedTransferReportHtml, renderEquipmentCompletionReportHtml, renderEquipmentPlanningReportHtml, sourceCellsForEvent, warehouseRows, eventScheduleLabel, DISCLAIMER, TRANSFER_DISCLAIMER };

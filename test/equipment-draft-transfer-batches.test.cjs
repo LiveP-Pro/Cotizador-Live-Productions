@@ -24,6 +24,12 @@ function setup(events, input) {
   return h;
 }
 const cards = h => h.get("[data-draft-routes]").querySelectorAll("[data-draft-recommendation]");
+const originCards = (h, origin) => cards(h).filter(card => card.textContent.includes(`Evento ${origin}`));
+const assertOriginUnselected = (h, origin) => {
+  const matches = originCards(h, origin);
+  assert.ok(matches.length, `el origen ${origin} permanece visible para elegirlo`);
+  assert.ok(matches.every(card => !card.querySelector('[data-draft-pair]').checked), `el origen ${origin} conserva el descarte explícito`);
+};
 
 test("otro lote conserva la elección anterior y muestra el nuevo destino con mayor coincidencia sin descontarlo todavía", async () => {
   const input = fixture(), h = setup(input.events.slice(0, 2), input), stockBefore = JSON.stringify(h.stock());
@@ -33,10 +39,10 @@ test("otro lote conserva la elección anterior y muestra el nuevo destino con ma
   h.setEvents([...h.events(), ...input.events.slice(2, 5)]);
   const sourceBefore = h.events().map(event => copy({ id: event.id, sourceCells: event.sourceCells, sections: event.sections }));
   await h.api.show();
-  assert.equal(h.get("[data-draft-totals]").textContent, "Tienes 5 eventos");
-  assert.equal(cards(h).length, 2);
+  assert.equal(h.get("[data-draft-totals]").textContent, "Tienes 5 eventos · 3 trasiegos disponibles · 1 seleccionado");
+  assert.equal(cards(h).length, 3);
   assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /nuevo-completo/.test(card.textContent) && /100% de coincidencia/.test(card.textContent)));
-  assert.ok(!cards(h).some(card => /nuevo-parcial/.test(card.textContent)), "la alternativa del 50% no oculta al destino completo");
+  assert.ok(cards(h).some(card => /nuevo-parcial/.test(card.textContent) && !card.querySelector('[data-draft-pair]').checked), "la alternativa del 50% permanece disponible sin darle crédito de inventario");
   assert.deepEqual(copy(h.api.selection()), firstSelection, "mostrar otra propuesta no la compromete ni le da crédito de inventario");
   const proposal = h.planFor(h.calls.at(-1));
   assert.equal(proposal.rows.find(row => row.warehouseInventoryId === "luces").rental, 3);
@@ -66,23 +72,25 @@ test("un origen quitado sigue quitado al reabrir y otro origen nuevo puede mostr
   await h.toggle(rejectedIndex, false); await h.apply();
   assert.equal(h.api.selection().selectedTransferIds.length, 1);
   await h.api.show();
-  assert.equal(cards(h).length, 1);
-  assert.ok(!cards(h).some(card => /nuevo-origen/.test(card.textContent)), "la ruta quitada no reaparece como recomendación");
+  assert.equal(cards(h).length, 3);
+  assertOriginUnselected(h, "nuevo-origen");
   h.api.close();
   h.setEvents([...h.events(), ...input.events.slice(5)]);
   await h.api.show();
-  assert.equal(cards(h).length, 2);
+  assert.equal(cards(h).length, 4);
   assert.ok(cards(h).some(card => /tercer-origen/.test(card.textContent) && /tercer-destino/.test(card.textContent)));
-  assert.ok(!cards(h).some(card => /nuevo-origen/.test(card.textContent)));
+  assertOriginUnselected(h, "nuevo-origen");
   assert.equal(h.api.selection().selectedTransferIds.length, 1);
 });
 
 test("quitar todos no vuelve a insertar las mismas propuestas al aplicar ni al reabrir", async () => {
   const input = fixture(), h = setup(input.events.slice(0, 5), input);
   await h.api.show(); await h.openEditor(); await h.click("[data-draft-select-none]");
-  assert.equal(cards(h).length, 0);
+  assert.equal(cards(h).length, 3);
+  assert.ok(cards(h).every(card => !card.querySelector('[data-draft-pair]').checked), "los cuadros siguen visibles pero ninguno está elegido");
   await h.apply(); await h.api.show();
-  assert.equal(cards(h).length, 0);
+  assert.equal(cards(h).length, 3);
+  assert.ok(cards(h).every(card => !card.querySelector('[data-draft-pair]').checked), "los cuadros siguen visibles pero ninguno está elegido");
   assert.deepEqual(copy(h.api.selection().selectedTransferIds), []);
 });
 
@@ -91,12 +99,12 @@ test("aplicar una ruta lista no considera rechazado otro origen cuyo traslado si
   input.estimates = input.estimates.filter(route => route.fromPlace !== "Sede nuevo-origen");
   const h = setup(input.events.slice(0, 5), input);
   await h.api.show();
-  assert.equal(cards(h).length, 2);
+  assert.equal(cards(h).length, 3);
   assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /verificar traslado/.test(card.textContent)));
   await h.apply();
   assert.equal(h.api.selection().selectedTransferIds.length, 1);
   await h.api.show();
-  assert.equal(cards(h).length, 2);
+  assert.equal(cards(h).length, 3);
   assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /verificar traslado/.test(card.textContent)), "no se oculta una propuesta que el usuario no descartó");
 });
 
@@ -107,7 +115,7 @@ test("corregir horarios o equipo del mismo origen o destino reabre su comparaci�
     const plan = h.planFor(h.calls.at(-1));
     await h.toggle(plan.candidates.findIndex(route => route.fromEventId === "nuevo-origen" && route.toEventId === "nuevo-completo"), false);
     await h.apply(); await h.api.show();
-    assert.equal(cards(h).length, 1);
+    assert.equal(cards(h).length, 3);
     h.api.close();
     const revised = h.events();
     const origin = revised.find(event => event.id === "nuevo-origen"), destination = revised.find(event => event.id === "nuevo-completo");
@@ -133,7 +141,7 @@ test("una relectura con el horario recuperado muestra la nueva propuesta y conse
   h.setEvents(recovered);
   await h.api.show();
   assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /nuevo-completo/.test(card.textContent)));
-  assert.ok(!cards(h).some(card => /Evento primero/.test(card.textContent)), "el origen anterior sin cambios conserva el descarte explícito");
+  assertOriginUnselected(h, "primero");
   assert.deepEqual(copy(h.api.selection().selectedTransferIds), []);
 });
 
@@ -153,7 +161,7 @@ test("recuperar el montaje de un destino antes inelegible reabre la recomendaci�
   assert.deepEqual(copy(h.api.requestOptions().reviewedOriginEventIds), [], "la decisión anterior no oculta el destino que acaba de recuperar su montaje");
   await h.api.show();
   assert.ok(cards(h).some(card => /nuevo-completo/.test(card.textContent) && /100% de coincidencia/.test(card.textContent)));
-  assert.ok(!cards(h).some(card => /nuevo-parcial/.test(card.textContent)));
+  assert.ok(cards(h).some(card => /nuevo-parcial/.test(card.textContent) && !card.querySelector('[data-draft-pair]').checked));
   assert.deepEqual(copy(h.api.selection().selectedTransferIds), [], "reabrir la recomendación no la aplica ni acredita renta por sí solo");
 });
 
@@ -187,7 +195,7 @@ test("un destino nuevo con el mismo equipo vuelve a comparar el origen descartad
   assert.deepEqual(copy(h.api.requestOptions().reviewedOriginEventIds), [], "el origen debe reconsiderar el destino que no existía al descartarlo");
   await h.api.show();
   assert.ok(cards(h).some(card => /nuevo-completo/.test(card.textContent) && /100% de coincidencia/.test(card.textContent)));
-  assert.ok(!cards(h).some(card => /nuevo-parcial/.test(card.textContent)));
+  assert.ok(cards(h).some(card => /nuevo-parcial/.test(card.textContent) && !card.querySelector('[data-draft-pair]').checked));
   assert.deepEqual(copy(h.api.selection().selectedTransferIds), []);
 });
 

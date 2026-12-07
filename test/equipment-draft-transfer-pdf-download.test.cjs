@@ -174,3 +174,26 @@ test("los nombres de archivo inválidos o mal codificados usan un nombre PDF seg
     assert.match(h.downloads[0], /\.pdf$/); assert.doesNotMatch(h.downloads[0], /[\\/]/); h.unchanged();
   }
 });
+
+
+test("PDF de sobrantes global y por par conserva el borrador y usa nombre distinto del trasiego", async () => {
+  const h = harness(); await h.planner.openTransfers();
+  assert.match(h.get('[data-draft-download="unused"]').textContent, /PDF de equipo no utilizado/);
+  for (const selector of ['[data-draft-download="unused"]', '[data-draft-unused-pair="0"]']) {
+    h.responses.push(request => {
+      const result = Draft.analyze(request.body.events, h.stock, { now: Date.parse("2026-11-23T12:00:00Z"), routeEstimates: request.body.routeEstimates,
+        selectedTransferIds: request.body.selectedTransferIds, transferEdits: request.body.transferEdits });
+      h.responses.push(() => h.binary("%PDF-synthetic", "application/pdf", 'attachment; filename="Resumen-trasiego-provisional.pdf"'));
+      return { ok: true, status: 200, json: async () => result };
+    });
+    await h.click(selector);
+    const request=h.requests.at(-1).body;
+    assert.equal(request.mode,"transfer"); assert.equal(request.transferReportView,"unused"); assert.equal(request.format,"pdf");
+    assert.equal(request.selectedTransferIds.length,2);
+    if (selector.includes('unused-pair')) assert.deepEqual(Object.keys(request.transferReportPair).sort(),['fromEventId','toEventId']);
+    else assert.equal(request.transferReportPair,undefined);
+    assert.match(request.reportSnapshotId,/^draft-snapshot-/);
+  }
+  assert.deepEqual(h.downloads,["Equipo-no-utilizado-provisional.pdf","Equipo-no-utilizado-provisional.pdf"]);
+  assert.deepEqual(h.updates,[]); assert.deepEqual(h.viewers,[]); h.unchanged();
+});

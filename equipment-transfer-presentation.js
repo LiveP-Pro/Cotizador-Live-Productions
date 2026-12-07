@@ -36,13 +36,28 @@
     const day = new Intl.DateTimeFormat("es-GT", { timeZone: "UTC", weekday: "long" }).format(new Date(`${date}T12:00:00Z`));
     return `${day} ${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)}`;
   }
-  function build(input, suppliedEvents) {
+  function remainingSourceItems(sourceItems, usedItems) {
+    const used = new Map();
+    for (const item of list(usedItems)) {
+      const id = text(item.warehouseInventoryId);
+      if (id) used.set(id, (used.get(id) || 0) + positive(item.quantity));
+    }
+    return list(sourceItems).flatMap(item => {
+      const id = text(item.warehouseInventoryId);
+      const quantity = Math.max(0, Number((positive(item.quantity) - (used.get(id) || 0)).toPrecision(15)));
+      return id && quantity > 0 ? [{ warehouseInventoryId: id, description: text(item.description) || id, quantity }] : [];
+    });
+  }
+  function build(input, suppliedEvents, options = {}) {
     input ||= {};
     const plan = input.draftLogistics || input;
     const events = list(suppliedEvents || input.events || plan.events);
     const byEvent = new Map(events.map(event => [text(event.id), event]));
     const bundles = list(plan.routeBundles), policy = plan.routePolicy || input.logistics?.routePolicy || {};
     const pairs = list(policy.pairs);
+    // The editor can compare every alternative without treating those
+    // mutually exclusive alternatives as an accepted stock allocation.
+    const includeAlternatives = options.includeAlternatives === true;
     const descriptions = new Map();
     for (const row of [...list(input.rows), ...list(plan.rows)]) if (text(row.warehouseInventoryId)) descriptions.set(text(row.warehouseInventoryId), text(row.description));
     for (const bundle of bundles) for (const item of list(bundle.commonItems)) if (text(item.warehouseInventoryId)) descriptions.set(text(item.warehouseInventoryId), text(item.description));
@@ -63,6 +78,18 @@
     };
     const conditionalPairs = pairs.filter(pair => pair.allowed === true && consecutivePair(pair) && pair.timing?.feasible === true
       && Object.values(pair.transferableVector || {}).some(quantity => positive(quantity)) && !selectedOrigins.has(text(pair.fromEventId)));
+    const comparablePairs = pairs.filter(pair => pair.allowed === true && consecutivePair(pair) && pair.timing?.feasible === true
+      && Object.values(pair.transferableVector || {}).some(quantity => positive(quantity)));
+    const bestMatches = new Set();
+    for (const origin of new Set(comparablePairs.map(pair => text(pair.fromEventId)))) {
+      const matches = comparablePairs.filter(pair => text(pair.fromEventId) === origin && pair.sourceCoverage !== null && pair.sourceCoverage !== undefined
+        && Number.isFinite(Number(pair.sourceCoverage)) && Number(pair.sourceCoverage) >= 0 && Number(pair.sourceCoverage) <= 1);
+      const highest = Math.max(...matches.map(pair => Number(pair.sourceCoverage)));
+      const best = matches.filter(pair => Math.abs(Number(pair.sourceCoverage) - highest) < 1e-9);
+      // An equal score is a choice for the user, not an invented automatic
+      // tie-break by venue, event name or the order of the source sheets.
+      if (best.length === 1) bestMatches.add(pairKey(best[0].fromEventId, best[0].toEventId));
+    }
     const conditionalDestinations = [];
     const highestCoverageByOrigin = new Map();
     for (const origin of new Set(conditionalPairs.map(pair => pair.fromEventId))) {
@@ -100,7 +127,26 @@
     for (const [key, routes] of selections) candidates.set(key, { routes, status: routes.every(route => route.confirmed || route.agendaDecision) ? "confirmed" : "selected" });
     for (let bundleIndex = 0; bundleIndex < bundles.length; bundleIndex += 1) {
       const bundle = bundles[bundleIndex], key = pairKey(bundle.fromEventId, bundle.toEventId);
-      if (selectedOrigins.has(text(bundle.fromEventId)) || reviewedOrigins.has(text(bundle.fromEventId)) || bundle.status === "blocked") continue;
+      if (bundle.status === "blocked" || selections.has(key)) continue;
+      if (!includeAlternatives && (selectedOrigins.has(text(bundle.fromEventId)) || reviewedOrigins.has(text(bundle.fromEventId)))) continue;
+      if (includeAlternatives) {
+        const comparison = bundle.comparison || pairs.find(pair => pairKey(pair.fromEventId, pair.toEventId) === key) || {};
+        if (comparison.allowed !== true || !consecutivePair(comparison) || bundle.timing?.feasible !== true) continue;
+        const proposed = new Map(list(plan.candidates).filter(candidate => text(candidate.fromEventId) === text(bundle.fromEventId)
+          && text(candidate.toEventId) === text(bundle.toEventId)).map(candidate => [text(candidate.warehouseInventoryId), candidate]));
+        const routes = list(bundle.commonItems).map(item => {
+          const candidate = proposed.get(text(item.warehouseInventoryId));
+          const availableQuantity = positive(comparison.transferableVector?.[item.warehouseInventoryId]);
+          const requestedQuantity = candidate?.requestedQuantity ?? availableQuantity;
+          return { ...item, availableQuantity, quantity: Math.min(availableQuantity, positive(requestedQuantity)),
+            ...(text(candidate?.note) ? { note: text(candidate.note) } : {}),
+            fromEventId: bundle.fromEventId, toEventId: bundle.toEventId };
+        }).filter(item => item.availableQuantity > 0);
+        const requiresVerification = bundle.status !== "ready" || bundle.timing?.requiresTimeConfirmation === true;
+        if (routes.length) candidates.set(key, { bundle, bundleIndex, routes, status: requiresVerification ? "verify"
+          : bestMatches.has(key) ? "recommended" : "alternative" });
+        continue;
+      }
       const recommended = bundle.recommended === true;
       const highestCoverage = highestCoverageByOrigin.get(text(bundle.fromEventId));
       const coverage = bundle.sourceCoverage ?? bundle.comparison?.sourceCoverage;
@@ -116,7 +162,7 @@
         : positive(bundle.comparison?.transferableVector?.[item.warehouseInventoryId]), fromEventId: bundle.fromEventId, toEventId: bundle.toEventId })).filter(item => item.quantity > 0);
       if (routes.length) candidates.set(key, { bundle, bundleIndex, routes, status: recommended ? "recommended" : "verify" });
     }
-    const cards = []; let omitted = false;
+    const cards = [], sourceItemsByCard = new Map(); let omitted = false;
     for (const [key, value] of candidates) {
       const route = value.routes[0];
       const bundleIndex = value.bundleIndex ?? bundles.findIndex(entry => pairKey(entry.fromEventId, entry.toEventId) === key);
@@ -137,9 +183,14 @@
           quantity: quantity + (previous?.quantity || 0), transferId: text(item.id || item.transferId),
           ...(text(item.note) ? { note: text(item.note) } : previous?.note ? { note: previous.note } : {}) });
       }
-      if (!used.size) continue;
+      // A draft quantity of 0 removes a line from the proposed shipment but
+      // keeps its comparison card available so the user can edit it again.
+      if (!used.size && !(includeAlternatives && value.routes.some(item => positive(item.availableQuantity)))) continue;
       const unused = Object.entries(comparison.unusedSourceVector || bundle.originComparison?.unusedSourceVector || {}).filter(([, quantity]) => positive(quantity))
         .map(([warehouseInventoryId, quantity]) => ({ warehouseInventoryId, description: descriptions.get(warehouseInventoryId) || warehouseInventoryId, quantity: positive(quantity) }));
+      if (comparison.sourceVector && typeof comparison.sourceVector === "object") sourceItemsByCard.set(key,
+        Object.entries(comparison.sourceVector).filter(([, quantity]) => positive(quantity))
+          .map(([warehouseInventoryId, quantity]) => ({ warehouseInventoryId, description: descriptions.get(warehouseInventoryId) || warehouseInventoryId, quantity: positive(quantity) })));
       const coverage = bundle.sourceCoverage ?? comparison.sourceCoverage;
       const percentage = coverage !== null && coverage !== undefined && Number.isFinite(Number(coverage)) && Number(coverage) >= 0 && Number(coverage) <= 1
         ? Math.round(Number(coverage) * 1000) / 10 : null;
@@ -150,20 +201,43 @@
       const fromLabel = eventLabel(from, bundle.fromName, bundle.fromPlace, route.fromEventId);
       const destination = eventLabel(to, bundle.toName, bundle.toPlace, route.toEventId);
       const toLabel = to.setupApplies !== false && (to.setupAt || comparison.toOperation === "setup" || bundle.toOperation === "setup") ? `Montaje · ${destination}` : destination;
+      const selected = ["selected", "confirmed"].includes(value.status);
+      const availableRoutes = list(plan.candidates).filter(candidate => text(candidate.fromEventId) === text(route.fromEventId)
+        && text(candidate.toEventId) === text(route.toEventId) && positive(candidate.maxQuantity ?? candidate.quantity) > 0);
       cards.push({ id: text(bundle.id) || `transfer-${text(route.fromEventId)}-${text(route.toEventId)}`, fromEventId: text(route.fromEventId), toEventId: text(route.toEventId),
         fromLabel, toLabel, fromDate, toDate, fromDayLabel: dayLabel(fromDate), toDayLabel: dayLabel(toDate), percentage,
         percentageLabel: percentage === null ? "Coincidencia pendiente" : `${percentage}%`, status: value.status,
-        recommendation: value.status === "verify" ? "Recomendación por coincidencia; verificar traslado." : value.status === "confirmed" ? "Trasiego confirmado." : value.status === "selected" ? "Trasiego elegido para este plan." : "Se recomienda trasegar este equipo al siguiente evento.",
+        recommendation: value.status === "verify" ? "Recomendación por coincidencia; verificar traslado." : value.status === "confirmed" ? "Trasiego confirmado." : value.status === "selected" ? "Trasiego elegido para este plan."
+          : value.status === "alternative" ? "Alternativa del día consecutivo; puede elegirla para este origen." : "Se recomienda trasegar este equipo al siguiente evento.",
         needsVerification: value.status === "verify" || Boolean(bundle.timing?.requiresTimeConfirmation),
+        selected, recommended: includeAlternatives ? bestMatches.has(key) : value.status === "recommended",
+        selectable: value.status !== "confirmed" && (availableRoutes.length > 0 || value.status === "verify"),
+        availableTransferIds: availableRoutes.map(candidate => text(candidate.id)).filter(Boolean),
         usedItems: [...used.values()], unusedItems: unused, bundleIndex });
     }
-    cards.sort((a, b) => a.fromDate.localeCompare(b.fromDate) || a.toDate.localeCompare(b.toDate) || a.fromEventId.localeCompare(b.fromEventId) || a.toEventId.localeCompare(b.toEventId));
+    cards.sort((a, b) => a.fromDate.localeCompare(b.fromDate) || a.fromEventId.localeCompare(b.fromEventId)
+      || (includeAlternatives ? Number(b.selected) - Number(a.selected) || Number(b.recommended) - Number(a.recommended)
+        || (b.percentage ?? -1) - (a.percentage ?? -1) : 0)
+      || a.toDate.localeCompare(b.toDate) || a.toEventId.localeCompare(b.toEventId));
+    const unusedOrigins = new Set();
+    for (const card of cards) {
+      const hypothesis = !card.selected;
+      const originCards = hypothesis ? [card] : cards.filter(entry => entry.selected && entry.fromEventId === card.fromEventId);
+      const sourceItems = sourceItemsByCard.get(pairKey(card.fromEventId, card.toEventId));
+      if (sourceItems) card.unusedItems = remainingSourceItems(sourceItems, originCards.flatMap(entry => entry.usedItems));
+      card.unusedDestinations = [...new Set(originCards.map(entry => entry.toLabel))];
+      card.unusedIsProvisional = hypothesis;
+      card.unusedExplanation = hypothesis ? "Equipo que quedaría en el origen si se elige este trasiego." : "Equipo que no viaja en los trasiegos elegidos de este origen.";
+      card.showUnusedItems = hypothesis || !unusedOrigins.has(card.fromEventId);
+      if (!hypothesis) unusedOrigins.add(card.fromEventId);
+    }
     // Complete each destination once, after every accepted/displayed route has
     // passed the calendar and feasibility guards. These are preparation needs,
     // not rental, purchase, stock movements, or another copy of event demand.
     const demandRows = Array.isArray(plan.rows) ? plan.rows : Array.isArray(input.rows) ? input.rows : null;
     const arrivals = new Map(), arrivalIds = new Set(), provisionalDestinations = new Set();
     for (const card of cards) {
+      if (includeAlternatives && !card.selected) continue;
       if (["recommended", "verify"].includes(card.status)) provisionalDestinations.add(card.toEventId);
       for (const item of card.usedItems) {
         const id = text(item.warehouseInventoryId);
@@ -175,8 +249,21 @@
       }
     }
     const completionByDestination = new Map();
-    function completionFor(toEventId) {
-      if (completionByDestination.has(toEventId)) return completionByDestination.get(toEventId);
+    function completionFor(toEventId, hypotheticalCard) {
+      if (!hypotheticalCard && completionByDestination.has(toEventId)) return completionByDestination.get(toEventId);
+      let incoming = arrivals;
+      if (hypotheticalCard) {
+        incoming = new Map();
+        // Choosing another destination replaces this origin's old choice.
+        // Never add all unchosen alternatives together, or a hypothetical
+        // route on top of another choice for the same truck/equipment.
+        for (const card of cards.filter(entry => entry.selected && entry.fromEventId !== hypotheticalCard.fromEventId).concat(hypotheticalCard)) {
+          for (const item of card.usedItems) {
+            const key = pairKey(card.toEventId, item.warehouseInventoryId);
+            incoming.set(key, (incoming.get(key) || 0) + positive(item.quantity));
+          }
+        }
+      }
       const requirements = new Map();
       function addRequirement(row, fallbackId) {
         const quantity = positive(row.quantity), id = text(row.warehouseInventoryId), rowId = text(row.id) || fallbackId;
@@ -206,22 +293,23 @@
         // reusable-unit transfer, even if their descriptions look alike.
         const incomingQuantity = row.warehouseInventoryId && row.itemType !== "consumible" && !row.pendingIdentification
           && !row.pendingClassification && !row.preferredPurchase && !row.procurementChoice
-          ? Math.min(row.requiredQuantity, arrivals.get(pairKey(toEventId, row.warehouseInventoryId)) || 0) : 0;
+          ? Math.min(row.requiredQuantity, incoming.get(pairKey(toEventId, row.warehouseInventoryId)) || 0) : 0;
         const quantity = Math.max(0, Number((row.requiredQuantity - incomingQuantity).toPrecision(15)));
         return { ...row, incomingQuantity, quantity };
       }).filter(row => row.quantity > 0);
-      const result = { items, provisional: provisionalDestinations.has(toEventId) };
-      completionByDestination.set(toEventId, result);
+      const result = { items, provisional: Boolean(hypotheticalCard) || provisionalDestinations.has(toEventId) };
+      if (!hypotheticalCard) completionByDestination.set(toEventId, result);
       return result;
     }
     const shownDestinations = new Set();
     for (const card of cards) {
-      const completion = completionFor(card.toEventId);
+      const hypothetical = includeAlternatives && !card.selected;
+      const completion = completionFor(card.toEventId, hypothetical ? card : null);
       card.additionalItems = completion.items;
       card.additionalIsProvisional = completion.provisional;
       card.additionalExplanation = completion.provisional ? "Adicional si se realiza el trasiego propuesto." : "";
-      card.showAdditionalItems = !shownDestinations.has(card.toEventId);
-      shownDestinations.add(card.toEventId);
+      card.showAdditionalItems = hypothetical || !shownDestinations.has(card.toEventId);
+      if (!hypothetical) shownDestinations.add(card.toEventId);
     }
     const pending = omitted || list(plan.invalidSelections).length || list(policy.ambiguousOrigins).length || bundles.some(bundle => bundle.status === "review")
       || list(plan.pending).length || !cards.length && events.length > 1;
@@ -279,5 +367,5 @@
         setupNotice: setupBeforeEvent ? `Este evento se celebra el ${dayLabel(eventDay)}, pero necesita el equipo desde el ${dayLabel(setupDay)} por montaje.` : "", transfers };
     });
   }
-  return Object.freeze({ build, summaryHeaders });
+  return Object.freeze({ build, summaryHeaders, remainingSourceItems });
 });

@@ -115,7 +115,11 @@ test("un plan mixto permite aplicar la ruta lista y luego agregar expresamente l
   const pending = h.modal().querySelectorAll("[data-draft-recommendation]").find(card => /verificar traslado/.test(card.textContent));
   const action = pending.querySelector("[data-draft-review-recommendation]"); assert.ok(action);
   await action.emit("click"); assert.equal(h.modal().querySelectorAll("[data-draft-verify-travel]").length, 1);
-  await h.click("[data-draft-verify-accept]"); await h.click("[data-draft-confirm-accept]");
+  await h.click("[data-draft-verify-accept]");
+  assert.equal(h.get("[data-draft-confirm-accept]"), null, "verificar un par sólo lo elige en borrador");
+  assert.equal(h.api.selection().selectedTransferIds.length, 1);
+  assert.equal(h.updates.length, 1);
+  await h.click("[data-draft-apply]"); await h.click("[data-draft-confirm-accept]");
   assert.equal(h.api.selection().selectedTransferIds.length, 2); assert.equal(h.api.result().invalidSelections.length, 0);
   assert.ok(h.api.result().rows.every(row => row.rental === 0)); assert.equal(h.updates.length, 2);
 });

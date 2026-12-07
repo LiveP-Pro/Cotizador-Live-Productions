@@ -43,7 +43,8 @@ test("la selección parcial muestra exactamente lo elegido y no vuelve a añadir
   const view = Presentation.build(selected);
   assert.equal(view.cards.length, 1); assert.equal(view.cards[0].status, "selected");
   assert.deepEqual(view.cards[0].usedItems.map(item => [item.warehouseInventoryId, item.quantity]), [["b", 1]]);
-  assert.deepEqual(view.cards[0].unusedItems.map(item => item.warehouseInventoryId), ["e"], "una referencia compartida sin marcar no se anuncia como no requerida");
+  assert.deepEqual(view.cards[0].unusedItems.map(item => [item.warehouseInventoryId, item.quantity]), [["a", 1], ["b", 1], ["c", 3], ["d", 4], ["e", 1]],
+    "el equipo que no viaja se calcula desde el cuadro de origen menos la cantidad realmente elegida");
   assert.equal(view.cards[0].percentage, preview.routeBundles.find(bundle => bundle.toEventId === "montaje" && bundle.fromEventId === "origen").sourceCoverage * 100);
 });
 
