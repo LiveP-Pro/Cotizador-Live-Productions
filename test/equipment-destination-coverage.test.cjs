@@ -140,3 +140,86 @@ test("la vista distingue el complemento del sábado de su montaje del viernes si
   assert.match(header.transfers[0].displayLabel, /Complemento antes del evento/);
   assert.doesNotMatch(header.transfers[0].displayLabel, /Montaje/);
 });
+
+function safeFixture() {
+  const input = fixture(), preview = Draft.analyze(input.events, input.inventory, input.options);
+  const selectedTransferIds = preview.candidates.filter(candidate => candidate.fromEventId === "A" && candidate.toEventId === "destino").map(candidate => candidate.id);
+  const plan = Draft.analyze(input.events, input.inventory, { ...input.options, selectedTransferIds });
+  return { ...input, plan };
+}
+function completion(plan, events) {
+  return Presentation.build(plan, events || plan.events, { includeAlternatives: true }).destinationCompletions.find(entry => entry.toEventId === "destino");
+}
+
+test("el mejor complemento validado identifica su origen y saldo útil conservando las selecciones y la cobertura actual", () => {
+  const input = safeFixture(), before = copy(input.plan), actual = completion(input.plan), recommendation = actual.safeComplementRecommendation;
+  assert.ok(recommendation); assert.equal(recommendation.validated, true); assert.equal(recommendation.applied, false);
+  assert.equal(recommendation.fromEventId, "B"); assert.match(recommendation.fromLabel, /Evento B/);
+  assert.equal(actual.coveredPercentage, 83.3); assert.equal(actual.pendingPercentage, 16.7);
+  assert.equal(recommendation.incrementalPercentageLabel, "16.7%"); assert.equal(recommendation.projectedCoveredPercentageLabel, "100%");
+  assert.equal(recommendation.pendingPercentageAfterLabel, "0%");
+  assert.deepEqual(recommendation.items.map(item => [item.warehouseInventoryId, item.quantity, item.totalQuantity]), [["consola", 1, 1]]);
+  for (const selected of input.plan.selectedTransfers) assert.ok(recommendation.selectedTransferIds.includes(selected.id));
+  assert.deepEqual(input.plan, before); assert.equal(input.plan.selectedTransfers.some(route => route.fromEventId === "B"), false);
+});
+
+test("un complemento con identidad de cálculo vencida no se presenta como validado", () => {
+  for (const field of ["baselineSnapshotId", "baseSelectionSignature"]) {
+    const { plan } = safeFixture(); assert.ok(plan.safeComplementRecommendations.length);
+    plan.safeComplementRecommendations[0][field] = "version-anterior";
+    assert.equal(completion(plan).safeComplementRecommendation, null);
+  }
+});
+
+test("la presentación rechaza complementar quitando una ruta anterior o reduciendo su cantidad", () => {
+  const missing = safeFixture().plan, priorId = missing.selectedTransfers[0].id;
+  missing.safeComplementRecommendations[0].selectedTransferIds = missing.safeComplementRecommendations[0].selectedTransferIds.filter(id => id !== priorId);
+  assert.equal(completion(missing).safeComplementRecommendation, null);
+  const reduced = safeFixture().plan, prior = reduced.selectedTransfers[0];
+  reduced.safeComplementRecommendations[0].transferEdits.push({ id: prior.id, quantity: 0, note: "" });
+  assert.equal(completion(reduced).safeComplementRecommendation, null);
+});
+
+test("la presentación limita el complemento validado al saldo exacto y a candidatos vigentes", () => {
+  const excessive = safeFixture().plan; excessive.safeComplementRecommendations[0].items[0].quantity = 2;
+  excessive.safeComplementRecommendations[0].items[0].totalQuantity = 2;
+  assert.equal(completion(excessive).safeComplementRecommendation, null);
+  const absent = safeFixture().plan, sourceId = absent.safeComplementRecommendations[0].items[0].transferId;
+  absent.candidates = absent.candidates.filter(candidate => candidate.id !== sourceId);
+  assert.equal(completion(absent).safeComplementRecommendation, null);
+});
+
+test("una referencia bloqueada sin candidato no figura como equipo a trasegar ni promete completar el cien por ciento", () => {
+  const input = fixture();
+  const from = input.events.find(event => event.id === "A"), other = input.events.find(event => event.id === "B"), destination = input.events.find(event => event.id === "destino");
+  const items = quantities => Object.entries(quantities).map(([id, quantity]) => ({ warehouseInventoryId: id, description: `Referencia ${id}`, quantity }));
+  from.sections[0].items = items({ a: 1, b: 1 }); other.sections[0].items = items({ c: 1, d: 1 }); destination.sections[0].items = items({ a: 1, b: 1, c: 1, d: 1 });
+  input.inventory.state.items = items({ a: 1, b: 1, c: 1, d: 1 }).map(item => ({ id: item.warehouseInventoryId, name: item.description, quantity: item.quantity, itemType: "equipo" }));
+  const blocked = { inventoryBlockReasons: [{ warehouseInventoryId: "c", reason: "Referencia pendiente de revisión en la fuente actual" }] };
+  const preview = Draft.analyze(input.events, input.inventory, { ...input.options, ...blocked });
+  const plan = Draft.analyze(input.events, input.inventory, { ...input.options, ...blocked,
+    selectedTransferIds: preview.candidates.filter(candidate => candidate.fromEventId === "A").map(candidate => candidate.id) });
+  const view = Presentation.build(plan, input.events, { includeAlternatives: true }), alternative = view.cards.find(card => card.fromEventId === "B");
+  assert.deepEqual(alternative.usedItems.map(item => item.warehouseInventoryId), ["d"]);
+  const actual = completion(plan), potential = actual.potentialContributions.find(origin => origin.fromEventId === "B");
+  assert.equal(potential.percentage, 25); assert.equal(potential.projectedCoveredPercentage, 75); assert.equal(potential.validated, false);
+  assert.equal(potential.requiresInventoryValidation, true);
+  const safe = actual.safeComplementRecommendation;
+  assert.ok(safe); assert.equal(safe.projectedCoveredPercentage, 75); assert.equal(safe.pendingPercentageAfter, 25);
+  assert.deepEqual(safe.items.map(item => item.warehouseInventoryId), ["d"]);
+  assert.equal(actual.pendingPercentage, 50);
+});
+
+test("un complemento puede aumentar una llegada parcial existente sin contar dos veces su cantidad anterior", () => {
+  const input = fixture(), from = input.events.find(event => event.id === "A"), other = input.events.find(event => event.id === "B"), destination = input.events.find(event => event.id === "destino");
+  const item = quantity => [{ warehouseInventoryId: "consola", description: "Referencia consola", quantity }];
+  from.sections[0].items = item(1); other.sections[0].items = item(2); destination.sections[0].items = item(3);
+  input.inventory.state.items = [{ id: "consola", name: "Referencia consola", quantity: 3, itemType: "equipo" }];
+  const preview = Draft.analyze(input.events, input.inventory, input.options), a = preview.candidates.find(candidate => candidate.fromEventId === "A"), b = preview.candidates.find(candidate => candidate.fromEventId === "B");
+  const plan = Draft.analyze(input.events, input.inventory, { ...input.options, selectedTransferIds: [a.id, b.id], transferEdits: [{ id: b.id, quantity: 1, note: "Conservar esta instrucción" }] });
+  const actual = completion(plan), safe = actual.safeComplementRecommendation;
+  assert.ok(safe); assert.equal(safe.fromEventId, "B"); assert.equal(actual.coveredPercentage, 66.7);
+  assert.equal(safe.incrementalPercentage, 33.3); assert.equal(safe.projectedCoveredPercentage, 100);
+  assert.deepEqual(safe.items.map(item => [item.quantity, item.totalQuantity]), [[1, 2]]);
+  assert.equal(safe.transferEdits.find(edit => edit.id === b.id).note, "Conservar esta instrucción");
+});

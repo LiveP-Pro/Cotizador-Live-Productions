@@ -32,14 +32,19 @@ function buildPairProfiles(events, rows) {
     const delayed = list(to.equipmentDeliveryPlan).filter(entry => entry.phase === "event" && Number(entry.quantity) > 0);
     const hasSeparateDeliveryDay = to.setupApplies !== false && text(to.setupAt).slice(0, 10) && text(to.startAt).slice(0, 10) > text(to.setupAt).slice(0, 10);
     for (const deliveryPhase of hasSeparateDeliveryDay ? ["setup", "event"] : ["setup"]) {
-    const deliveryPreviewOnly = deliveryPhase === "event" && !delayed.length;
+    let deliveryPreviewOnly = deliveryPhase === "event";
     let shared = 0; let union = 0; let sharedReferences = 0;
-    const sharedVector = {}, transferableVector = {}, additionalVector = {}, sourceVector = {}, destinationVector = {}, unusedSourceVector = {}, sourceCoverageByReference = [], capacityVector = {}, physicalReservationsByReference = {}, reservationSpansByReference = {};
+    const sharedVector = {}, transferableVector = {}, additionalVector = {}, sourceVector = {}, destinationVector = {}, unusedSourceVector = {}, sourceCoverageByReference = [], capacityVector = {}, physicalReservationsByReference = {}, reservationSpansByReference = {}, authorizedDeliveryVector = {}, previewDeliveryVector = {};
     let sourceReferences = 0, sourceCoverageSum = 0;
     for (const [id, quantity] of vectors.get(from.id)) {
       const totalNext = vectors.get(to.id).get(id) || 0;
       const late = Math.min(totalNext, delayed.filter(entry => text(entry.warehouseInventoryId) === id).reduce((sum, entry) => sum + Number(entry.quantity), 0));
-      const next = deliveryPhase === "event" ? deliveryPreviewOnly ? totalNext : late : totalNext - late;
+      const next = deliveryPhase === "event" ? totalNext : totalNext - late;
+      if (deliveryPhase === "event") {
+        if (late > 0) authorizedDeliveryVector[id] = late;
+        if (totalNext > late) previewDeliveryVector[id] = totalNext - late;
+        if (Math.min(quantity, late) > 0) deliveryPreviewOnly = false;
+      }
       const common = Math.min(quantity, next);
       if (quantity > 0) sourceVector[id] = quantity;
       if (next > 0) destinationVector[id] = next;
@@ -68,6 +73,7 @@ function buildPairProfiles(events, rows) {
     if (!shared) continue;
     result.set(pairId(from.id, to.id) + (deliveryPhase === "event" ? "\u0000event" : ""), { from, to, deliveryPhase, deliveryPreviewOnly, sharedQuantity: shared, sharedReferences, sourceReferences,
       sharedVector, transferableVector, additionalVector, sourceVector, destinationVector, unusedSourceVector, sourceCoverageByReference, capacityVector, physicalReservationsByReference, reservationSpansByReference,
+      ...(deliveryPhase === "event" ? { authorizedDeliveryVector, previewDeliveryVector } : {}),
       sourceCoverage: sourceReferences ? sourceCoverageSum / sourceReferences : 0,
       sourceReferenceCoverage: sourceReferences ? sharedReferences / sourceReferences : 0,
       similarity: union ? shared / union : 0, destinationCoverage: totals.get(to.id) ? shared / totals.get(to.id) : 0,

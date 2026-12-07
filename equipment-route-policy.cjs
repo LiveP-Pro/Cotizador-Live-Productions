@@ -212,16 +212,18 @@ function buildRoutePolicy(events, profiles, options, { localTime, reservationSta
     const fixedQuantity = (id, predicate) => (options.transfers || []).filter(transfer => transfer.status !== "cancelled" && predicate(transfer))
       .reduce((sum, transfer) => sum + (transfer.items || []).filter(line => line.warehouseInventoryId === id).reduce((total, line) => total + Math.max(0, Number(line.quantity) || 0), 0), 0);
     for (const id of Object.keys(profile.destinationVector || {})) {
-      const incoming = fixedQuantity(id, transfer => transfer.toEventId === profile.to.id);
+      const incoming = fixedQuantity(id, transfer => transfer.toEventId === profile.to.id
+        && (transfer.deliveryPhase === "event") === (profile.deliveryPhase === "event"));
       if (incoming > eps) confirmedIncomingVector[id] = incoming;
     }
     for (const entry of profile.sourceCoverageByReference || []) {
       const id = entry.warehouseInventoryId;
       const outgoing = fixedQuantity(id, transfer => transfer.fromEventId === profile.from.id);
       const incoming = confirmedIncomingVector[id] || 0;
-      const reusable = Math.max(0, Math.min(entry.sourceQuantity - outgoing, entry.destinationQuantity - incoming));
+      const required = profile.deliveryPhase === "event" ? profile.authorizedDeliveryVector?.[id] || 0 : entry.destinationQuantity;
+      const reusable = Math.max(0, Math.min(entry.sourceQuantity - outgoing, required - incoming));
       if (reusable > eps) reuseVector[id] = reusable;
-      const amount = Math.max(0, Math.min(entry.sourceQuantity - outgoing, entry.destinationQuantity - incoming,
+      const amount = Math.max(0, Math.min(entry.sourceQuantity - outgoing, required - incoming,
         (profile.transferableVector || profile.sharedVector)[id] || 0,
         physicallyAvailableToSource(profile, id, { localTime, reservationStartAt, events, options })));
       if (amount > eps) transferableVector[id] = amount;
@@ -231,7 +233,8 @@ function buildRoutePolicy(events, profiles, options, { localTime, reservationSta
       && Object.entries(profile.transferableVector || profile.sharedVector).some(([id, quantity]) => quantity > eps && (reuseVector[id] || 0) > eps);
     const candidatePair = { ...pair, reservationDeadline: reservationStartAt(destination), ready, timing,
       ...(profile.deliveryPhase === "event" ? { deliveryPhase: "event", deliveryNeededAt: profile.to.startAt,
-        requiresDeliveryConfirmation: Boolean(profile.deliveryPreviewOnly) } : {}),
+        requiresDeliveryConfirmation: Object.keys(profile.previewDeliveryVector || {}).some(id => (profile.sharedVector[id] || 0) > (profile.authorizedDeliveryVector?.[id] || 0)),
+        authorizedDeliveryVector: profile.authorizedDeliveryVector, potentialTransferableVector: profile.transferableVector } : {}),
       sharedVector: profile.sharedVector, transferableVector, reuseVector, additionalVector: profile.additionalVector,
       sourceVector: profile.sourceVector, destinationVector: profile.destinationVector, unusedSourceVector: profile.unusedSourceVector, confirmedIncomingVector,
       sourceCoverage: profile.sourceCoverage, destinationCoverage: profile.destinationCoverage,

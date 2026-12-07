@@ -393,7 +393,7 @@ function buildEquipmentLogisticsPlan(row, reservations, confirmedTransfers, opti
   // assembly deadline. It becomes a physical reuse arc only after the exact
   // reference and quantity have an authorized event-delivery allocation.
   for (const profile of options.kitPairProfiles?.values() || []) {
-    if (profile.deliveryPhase !== "event" || !profile.deliveryPreviewOnly) continue;
+    if (profile.deliveryPhase !== "event" || !(profile.previewDeliveryVector?.[row.warehouseInventoryId] > epsilon)) continue;
     const previousNodes = nodes.filter(node => node.eventId === profile.from.id);
     if (!previousNodes.length || previousNodes.some(node => node.pendingLogistics || node.awaitingPhysicalReturn || node.overdueDispatch)) continue;
     const destination = routePolicy.deliveryEvent(profile.to, "event");
@@ -407,9 +407,12 @@ function buildEquipmentLogisticsPlan(row, reservations, confirmedTransfers, opti
       .filter(line => line.warehouseInventoryId === row.warehouseInventoryId).reduce((sum, line) => sum + line.quantity, 0);
     const availableQuantity = Math.max(0, Math.min(sourceQuantity - outgoing, (profile.destinationVector[row.warehouseInventoryId] || 0) - incoming, ownedCapacity));
     if (!(availableQuantity > epsilon)) continue;
+    const authorizedQuantity = profile.authorizedDeliveryVector?.[row.warehouseInventoryId] || 0;
+    if (availableQuantity <= authorizedQuantity + epsilon) continue;
     alternativeRoutes.push({ fromEventId: profile.from.id, toEventId: profile.to.id, fromName: profile.from.name, toName: profile.to.name,
       fromEventName: profile.from.name, toEventName: profile.to.name, ...timing, ...calendar,
       deliveryPhase: "event", deliveryNeededAt: profile.to.startAt, requiresDeliveryConfirmation: true,
+      authorizedQuantity,
       warehouseInventoryId: row.warehouseInventoryId, quantity: availableQuantity, requiresConfirmation: true, recommended: false,
       reason: "Entrega complementaria antes del inicio del evento. Requiere aceptar expresamente que esta cantidad no es necesaria durante el montaje." });
   }
@@ -481,7 +484,10 @@ function buildEquipmentLogisticsPlan(row, reservations, confirmedTransfers, opti
   for (const alternative of alternativeRoutes) {
     const id = `${alternative.fromEventId}\u0000${alternative.toEventId}\u0000${alternative.deliveryPhase || "setup"}`;
     const previous = mergedAlternatives.get(id);
-    if (previous) previous.quantity += alternative.quantity; else mergedAlternatives.set(id, { ...alternative });
+    if (previous) {
+      previous.quantity += alternative.quantity;
+      if (alternative.requiresDeliveryConfirmation) { previous.requiresDeliveryConfirmation = true; previous.authorizedQuantity = alternative.authorizedQuantity || 0; }
+    } else mergedAlternatives.set(id, { ...alternative });
   }
   for (const alternative of mergedAlternatives.values()) {
     const sourceQuantity = nodes.filter(node => node.eventId === alternative.fromEventId).reduce((sum, node) => sum + node.quantity, 0);

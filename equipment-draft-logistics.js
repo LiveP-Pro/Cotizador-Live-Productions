@@ -215,7 +215,11 @@
           // silently request the same destination units twice.
           const recommendedQuantity = Math.max(0, Number(route.recommendedQuantity) || 0);
           const defaultQuantity = recommendedQuantity > 0 ? Math.min(proposal.quantity, recommendedQuantity) : proposal.quantity;
+          const authorizedQuantity = route.deliveryPhase === "event" ? list(originalEvents.find(event => event.id === route.toEventId)?.equipmentDeliveryPlan)
+            .filter(entry => entry.phase === "event" && entry.warehouseInventoryId === row.warehouseInventoryId)
+            .reduce((sum, entry) => sum + Number(entry.quantity), 0) : 0;
           candidates.push({ ...proposal, id, rowId: row.id, description: row.description, category: row.category,
+            ...(route.deliveryPhase === "event" ? { authorizedQuantity } : {}),
             releaseAt: route.departureAt || "", arriveAt: route.arrivalAt || "", requiresManualReview,
             status: requiresManualReview ? "review" : "ready", reasons: requiresManualReview ? ["Revise y guarde los minutos de transporte, desmontaje y preparación para este origen y destino antes de aplicar el trasiego."] : [],
             maxQuantity: proposal.quantity, defaultQuantity, selectedQuantity: 0, requestedQuantity: transferEdits.get(id)?.quantity ?? defaultQuantity,
@@ -240,7 +244,8 @@
         const candidate = byCandidateId.get(id) || excludedByInventory.get(id);
         if (candidate && transferEdits.get(id)?.quantity === 0) continue;
         const code = staleSelection ? "stale_snapshot" : excludedByInventory.has(id) ? "inventory_context_required" : !candidate ? "proposal_unavailable" : candidate.requiresManualReview ? "time_review_required"
-          : candidate.requiresDeliveryConfirmation && !deliveryAuthorizations.has(id) ? "delivery_confirmation_required" : "";
+          : candidate.requiresDeliveryConfirmation && (transferEdits.get(id)?.quantity ?? candidate.defaultQuantity ?? candidate.quantity) > (candidate.authorizedQuantity || 0)
+            && !deliveryAuthorizations.has(id) ? "delivery_confirmation_required" : "";
         if (code) invalidSelections.push({ id, rowId: candidate?.rowId || "", warehouseInventoryId: candidate?.warehouseInventoryId || "", code,
           message: code === "stale_snapshot" ? "El inventario o los eventos cambiaron. Revise la lista actual y vuelva a aplicar la selección."
             : code === "inventory_context_required" ? candidate.inventoryReason
@@ -274,11 +279,11 @@
         }
         selected = selected.filter((entry) => !unauthorizedOrigins.has(entry.fromEventId));
       }
-      function deliveryEventsForSelection() {
+      function deliveryEventsForSelection(selection = selected) {
         return calculationEvents.map(event => {
           const base = list(event.equipmentDeliveryPlan), covered = new Map();
           for (const entry of base) covered.set(entry.warehouseInventoryId, (covered.get(entry.warehouseInventoryId) || 0) + Number(entry.quantity));
-          const late = selected.filter(candidate => candidate.toEventId === event.id && candidate.deliveryPhase === "event").flatMap(candidate => {
+          const late = selection.filter(candidate => candidate.toEventId === event.id && candidate.deliveryPhase === "event").flatMap(candidate => {
             const existing = covered.get(candidate.warehouseInventoryId) || 0;
             const reused = Math.min(existing, candidate.quantity); covered.set(candidate.warehouseInventoryId, existing - reused);
             return candidate.quantity > reused ? [{ warehouseInventoryId: candidate.warehouseInventoryId, quantity: candidate.quantity - reused,
@@ -389,7 +394,98 @@
         routePolicy: baseline.logistics?.routePolicy
       }) : [];
 
+      const selectionSignature = `draft-selection-${fingerprint(selected.map(route => ({ id: route.id, quantity: route.quantity, note: route.note || "" })).sort((a, b) => a.id.localeCompare(b.id)))}`;
+      const safeComplementRecommendations = [];
+      // Suggestions preserve the accepted plan. They use only its exact
+      // destination gaps and the origin's remaining owned custody; a higher
+      // source-affinity score cannot replace another accepted destination.
+      if (!invalidSelections.length && !list(scenario.invalidTransfers).length) {
+        const accepted = [...actualTransfers.filter(route => route.status !== "cancelled").flatMap(route => list(route.items).map(item => ({ ...route, ...item }))), ...selected];
+        const selectedById = new Map(selected.map(route => [route.id, route]));
+        const sourceOutgoing = (from, id) => accepted.filter(route => route.fromEventId === from && route.warehouseInventoryId === id)
+          .reduce((sum, route) => sum + Number(route.quantity), 0);
+        const incoming = (to, id) => accepted.filter(route => route.toEventId === to && route.warehouseInventoryId === id)
+          .reduce((sum, route) => sum + Number(route.quantity), 0);
+        const groups = new Map();
+        for (const candidate of candidates) {
+          if (!accepted.some(route => route.toEventId === candidate.toEventId)) continue;
+          const row = rows.find(row => row.id === candidate.rowId);
+          if (!row || row.itemType === "consumible" || row.pendingIdentification || row.pendingClassification || row.procurementChoice || row.preferredPurchase
+            || row.hardBlocked || row.planning?.optimal === false || candidate.requiresManualReview) continue;
+          // A newly authorized later arrival can release this exact reference
+          // from an earlier setup. Do not mistake the baseline's arbitrary
+          // future own/rental assignment for physical dispatch evidence. The
+          // full fixed-custody simulation below validates the owned units.
+          const sourceRemainder = Math.max(0, Math.min(Number(row.capacity) || 0, Number(row.eventQuantities?.[candidate.fromEventId]) || 0)
+            - sourceOutgoing(candidate.fromEventId, candidate.warehouseInventoryId));
+          const destinationRemainder = Math.max(0, Number(row.eventQuantities?.[candidate.toEventId] || 0) - incoming(candidate.toEventId, candidate.warehouseInventoryId));
+          const currentQuantity = selectedById.get(candidate.id)?.quantity || 0;
+          const quantity = Math.max(0, Math.min(sourceRemainder, destinationRemainder, candidate.maxQuantity - currentQuantity));
+          if (!(quantity > 1e-9)) continue;
+          const key = JSON.stringify([candidate.fromEventId, candidate.toEventId, candidate.deliveryPhase || "setup"]);
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push({ candidate, quantity, totalQuantity: currentQuantity + quantity });
+        }
+        const best = new Map();
+        for (const additions of groups.values()) {
+          const first = additions[0].candidate, to = originalEvents.find(event => event.id === first.toEventId);
+          const next = new Map(selected.map(route => [route.id, { ...route }]));
+          for (const addition of additions) next.set(addition.candidate.id, { ...addition.candidate, quantity: addition.totalQuantity,
+            ...(addition.candidate.deliveryPhase === "event" ? { requiresDeliveryConfirmation: false, deliveryConfirmed: true } : {}) });
+          const selection = [...next.values()];
+          let verified;
+          try { verified = engine.calculateAvailability(deliveryEventsForSelection(selection), inventory, { ...calculationOptions, transfers: [...actualTransfers, ...selection.map(routeTransfer)] }); }
+          catch (_) { continue; }
+          const affected = new Set(additions.map(entry => entry.candidate.warehouseInventoryId));
+          if (list(verified.invalidTransfers).length || verified.rows.some(row => affected.has(row.warehouseInventoryId)
+            && (row.planning?.physicalConflict || row.planning?.mandatoryShortage > 1e-9 || row.planning?.optimal === false
+              || row.planning.rentalPotential > (scenario.rows.find(current => current.id === row.id)?.planning?.rentalPotential ?? Infinity) + 1e-9))) continue;
+          const requirements = rows.filter(row => row.itemType !== "consumible" && Number(row.eventQuantities?.[first.toEventId]) > 0);
+          const count = requirements.length;
+          if (!count) continue;
+          let before = 0, gain = 0;
+          for (const row of requirements) {
+            const required = Number(row.eventQuantities[first.toEventId]);
+            const arrived = Math.min(required, incoming(first.toEventId, row.warehouseInventoryId));
+            before += arrived / required / count;
+            gain += additions.filter(entry => entry.candidate.warehouseInventoryId === row.warehouseInventoryId)
+              .reduce((sum, entry) => sum + entry.quantity, 0) / required / count;
+          }
+          if (!(gain > 1e-9)) continue;
+          const targets = new Set(accepted.filter(route => route.fromEventId === first.fromEventId).map(route => route.toEventId));
+          targets.add(first.toEventId);
+          const requiredSplitAuthorizations = targets.size > 1 && !splitAuthorizedOrigins.includes(first.fromEventId) ? [first.fromEventId] : [];
+          const proposedEdits = new Map([...transferEdits].map(([id, edit]) => [id, { ...edit }]));
+          for (const route of selected) proposedEdits.set(route.id, { id: route.id, quantity: route.quantity,
+            note: route.note || transferEdits.get(route.id)?.note || "" });
+          for (const addition of additions) proposedEdits.set(addition.candidate.id, { id: addition.candidate.id, quantity: addition.totalQuantity,
+            note: selectedById.get(addition.candidate.id)?.note || transferEdits.get(addition.candidate.id)?.note || "" });
+          const round = coverage => Math.round(Math.max(0, Math.min(1, coverage)) * 1000) / 10;
+          const recommendation = { fromEventId: first.fromEventId, toEventId: first.toEventId,
+            fromLabel: originalEvents.find(event => event.id === first.fromEventId)?.name || first.fromEventId,
+            toLabel: to?.name || first.toEventId, deliveryPhase: first.deliveryPhase || "setup", deliveryNeededAt: first.deliveryNeededAt || first.setupAt,
+            incrementalCoverage: gain, incrementalPercentage: round(gain), coveredPercentageBefore: round(before),
+            projectedCoveredPercentage: round(before + gain), pendingPercentageAfter: round(1 - before - gain),
+            items: additions.map(({ candidate, quantity, totalQuantity }) => ({ warehouseInventoryId: candidate.warehouseInventoryId,
+              description: candidate.description, quantity, totalQuantity, transferId: candidate.id })),
+            incrementalTransferIds: additions.map(entry => entry.candidate.id), selectedTransferIds: selection.map(route => route.id),
+            transferEdits: [...proposedEdits.values()], requiredSplitAuthorizations,
+            splitAuthorizedOrigins: [...new Set([...splitAuthorizedOrigins, ...requiredSplitAuthorizations])],
+            deliveryAuthorizedTransferIds: [...new Set([...deliveryAuthorizedTransferIds.filter(id => selectedById.has(id)),
+              ...additions.filter(entry => entry.candidate.deliveryPhase === "event").map(entry => entry.candidate.id)])],
+            requiresDeliveryConfirmation: additions.some(entry => entry.candidate.deliveryPhase === "event" && entry.totalQuantity > (entry.candidate.authorizedQuantity || 0)),
+            requiresTimeVerification: false, validated: true, baseSelectionSignature: selectionSignature, baselineSnapshotId: snapshotId,
+            productionMutations: 0 };
+          const previous = best.get(first.toEventId);
+          if (!previous || recommendation.incrementalCoverage > previous.incrementalCoverage + 1e-9
+            || Math.abs(recommendation.incrementalCoverage - previous.incrementalCoverage) <= 1e-9
+              && recommendation.requiredSplitAuthorizations.length < previous.requiredSplitAuthorizations.length) best.set(first.toEventId, recommendation);
+        }
+        safeComplementRecommendations.push(...best.values());
+      }
+
       return { events: originalEvents, rows, candidates, selectedTransfers: selected.map((candidate) => ({ ...candidate, selected: true, transfer: routeTransfer(candidate) })),
+        safeComplementRecommendations, selectionSignature,
         eventDeliveryPlans: deliveryEventsForSelection().map(event => ({ eventId: event.id, equipmentDeliveryPlan: copy(list(event.equipmentDeliveryPlan)) })),
         deliveryAuthorizedTransferIds: selected.filter(candidate => candidate.deliveryPhase === "event" && deliveryAuthorizations.has(candidate.id)).map(candidate => candidate.id),
         releasedDeliveryTransferIds,

@@ -96,6 +96,7 @@ test("una autorización guardada sobrevive a una nueva sesión y no se duplica a
   assert.equal(plan.length, 1); assert.equal(plan[0].source, "approved-delivery"); assert.equal(plan[0].quantity, 2);
   const late = reopened.candidates.find(entry => entry.deliveryPhase === "event");
   assert.ok(late); assert.equal(late.requiresDeliveryConfirmation, false);
+  assert.equal(late.authorizedQuantity, 2, "la ruta ya aprobada conserva su límite explícito aunque no tenga una ampliación pendiente");
   const reselected = analyze(saved, inventory, { selectedTransferIds: [late.id] });
   assert.deepEqual(reselected.invalidSelections, []);
   assert.equal(reselected.eventDeliveryPlans.find(entry => entry.eventId === "celebracion").equipmentDeliveryPlan.reduce((sum, entry) => sum + entry.quantity, 0), 2);
@@ -162,7 +163,8 @@ test("la identidad de una entrega parcial permanece estable al guardar y liberar
   assert.deepEqual(result.invalidSelections, []);
   const saved = applyPlans(events, result, true), reopened = analyze(saved, inventory);
   const after = reopened.candidates.find(entry => entry.deliveryPhase === "event");
-  assert.equal(after.maxQuantity, 2); assert.equal(after.id, late.id);
+  assert.equal(after.maxQuantity, 10); assert.equal(after.authorizedQuantity, 2); assert.equal(after.requiresDeliveryConfirmation, true);
+  assert.equal(after.id, late.id);
   const released = analyze(saved, inventory, { releasedDeliveryTransferIds: [after.id] });
   assert.equal(released.eventDeliveryPlans.find(entry => entry.eventId === "celebracion").equipmentDeliveryPlan.length, 0);
 });

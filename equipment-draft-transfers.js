@@ -159,7 +159,7 @@
     }
     function setBusy(value) {
       workBusy=value;if(!overlay)return;
-      overlay.querySelectorAll('[data-draft-event],[data-draft-substitution-line],[data-draft-substitution-inventory],[data-draft-substitution-quantity],[data-draft-substitution-reason],[data-draft-substitution-compatible],[data-draft-substitute],[data-draft-choose-bundle],[data-draft-route],[data-draft-quantity],[data-draft-note],[data-draft-save-edit],[data-draft-travel],[data-draft-handling],[data-draft-distance],[data-draft-confirm-time],[data-draft-select-all],[data-draft-select-none],[data-draft-recalculate],[data-draft-apply],[data-draft-download],[data-draft-review-recommendation],[data-draft-pair],[data-draft-edit-pair],[data-draft-edit-all],[data-draft-unused-pair]').forEach(control=>{control.disabled=value;});
+      overlay.querySelectorAll('[data-draft-event],[data-draft-substitution-line],[data-draft-substitution-inventory],[data-draft-substitution-quantity],[data-draft-substitution-reason],[data-draft-substitution-compatible],[data-draft-substitute],[data-draft-choose-bundle],[data-draft-route],[data-draft-quantity],[data-draft-note],[data-draft-save-edit],[data-draft-travel],[data-draft-handling],[data-draft-distance],[data-draft-confirm-time],[data-draft-select-all],[data-draft-select-none],[data-draft-recalculate],[data-draft-apply],[data-draft-download],[data-draft-review-recommendation],[data-draft-pair],[data-draft-complete-destination],[data-draft-edit-pair],[data-draft-edit-all],[data-draft-unused-pair]').forEach(control=>{control.disabled=value;});
       if(!value)overlay.querySelectorAll('[data-draft-field="setupApplies"]').forEach(input=>{const target=overlay.querySelector(`[data-draft-event="${input.dataset.draftEvent}"][data-draft-field="setupAt"]`);if(target)target.disabled=!input.checked;});
     }
     function navigationLink(route) {
@@ -315,7 +315,7 @@
     function cardIsSelected(card) {return cardRoutes(card).some(route=>workIds.includes(route.id))||card.status==='confirmed';}
     function confirmDelivery(routes,onAccept,onCancel) {
       const pending=list(routes).filter(route=>route.deliveryPhase==='event'&&Number(route.confirmationQuantity??editFor(route)?.quantity??route.quantity)>0
-        &&(workDeliveryApprovals.get(route.id)||0)<Number(route.confirmationQuantity??editFor(route)?.quantity??route.quantity));
+        &&Math.max(workDeliveryApprovals.get(route.id)||0,Number(route.authorizedQuantity)||0)<Number(route.confirmationQuantity??editFor(route)?.quantity??route.quantity));
       if(!pending.length)return true;
       const quantities=pending.map(route=>({route,quantity:Number(route.confirmationQuantity??editFor(route)?.quantity??route.quantity)}));
       const detail=quantities.map(({route,quantity})=>`${quantity} × ${route.description} · llegada antes de ${localTime(route.deliveryNeededAt).replace('T',' ')}`).join('; ');
@@ -352,8 +352,11 @@
     function coverageHtml(card) {
       const actual=card.destinationCompletion;if(!actual?.applicable)return '';
       const contributions=list(actual.contributions);
-      const potential=list(actual.potentialContributions).filter(origin=>origin.fromEventId!==card.fromEventId&&!origin.replacesOriginChoice&&Number(origin.percentage)>0);
-      return `<div class="equipment-draft-destination-coverage"><h4>Cobertura del equipo del destino</h4>${contributions.length?`<ul>${contributions.map(origin=>`<li><strong>${esc(origin.percentageLabel)}</strong> desde ${esc(origin.fromLabel)} · ${esc(origin.fromDayLabel)}${origin.deliveryPhase==='event'?' · complemento antes del evento':' · entrega para montaje/inicio'}</li>`).join('')}</ul>`:'<p>No hay aportes seleccionados para este destino.</p>'}<p><strong>Cubierto: ${esc(actual.coveredPercentageLabel)} · Pendiente: ${esc(actual.pendingPercentageLabel)} · Total: 100%</strong></p>${!card.selected&&card.projectedDestinationCompletion?.applicable?`<p>Si elige este tramo: cobertura ${esc(card.projectedDestinationCompletion.coveredPercentageLabel)}; pendiente ${esc(card.projectedDestinationCompletion.pendingPercentageLabel)}.</p>`:''}${Number(actual.pendingPercentage)>0&&potential.length?`<details open><summary>Opciones para completar el saldo</summary><ul>${potential.map(origin=>`<li><strong>Hasta ${esc(origin.percentageLabel)}</strong> desde ${esc(origin.fromLabel)} · ${esc(origin.fromDayLabel)}${origin.deliveryPhase==='event'?` → antes del evento ${esc(localTime(origin.deliveryNeededAt).replace('T',' '))}`:''}. ${origin.requiresVerification?'Debe verificar el traslado y confirmar la entrega.':'Debe seleccionarlo y validar existencias.'} Cobertura prevista: ${esc(origin.projectedCoveredPercentageLabel)}; pendiente: ${esc(origin.projectedPendingPercentageLabel)}.</li>`).join('')}</ul><p>Son alternativas; no se suman hasta seleccionarlas y validarlas.</p></details>`:''}<small>El porcentaje cuenta cada referencia y la parte de su cantidad cubierta. Los consumibles se calculan por separado para compra.</small></div>`;
+      const safe=actual.safeComplementRecommendation;
+      const complement=Number(actual.pendingPercentage)>0&&safe?.validated&&list(safe.items).length
+        ? `<div class="equipment-draft-safe-complement"><h4>Origen recomendado para completar este evento</h4><ul><li><strong>Hasta ${esc(safe.incrementalPercentageLabel)}</strong> desde ${esc(safe.fromLabel)} · ${esc(safe.fromDayLabel)}${safe.deliveryPhase==='event'?` → entrega antes del evento ${esc(localTime(safe.deliveryNeededAt).replace('T',' '))}`:''}.</li></ul><p>Al agregar este complemento: cubierto ${esc(safe.projectedCoveredPercentageLabel)}; pendiente ${esc(safe.pendingPercentageAfterLabel)}. Se conserva el equipo asignado a los demás trasiegos.</p><ul>${list(safe.items).map(item=>`<li><strong>${esc(item.quantity)} ×</strong> ${esc(item.description)}</li>`).join('')}</ul><button type="button" data-draft-complete-destination="${esc(card.toEventId)}" ${workBusy?'disabled':''}>Agregar este complemento</button><p>Es una propuesta. Al aceptarla, estas unidades quedan asignadas a este destino y dejan de estar disponibles para otros eventos.</p></div>`
+        : Number(actual.pendingPercentage)>0?'<p>Sin otro aporte verificado que conserve los trasiegos elegidos. Revise las rutas pendientes y el saldo de bodega o renta; no se considera completo este destino.</p>':'';
+      return `<div class="equipment-draft-destination-coverage"><h4>Cobertura del equipo del destino</h4>${contributions.length?`<ul>${contributions.map(origin=>`<li><strong>${esc(origin.percentageLabel)}</strong> desde ${esc(origin.fromLabel)} · ${esc(origin.fromDayLabel)}${origin.deliveryPhase==='event'?' · complemento antes del evento':' · entrega para montaje/inicio'}</li>`).join('')}</ul>`:'<p>No hay aportes seleccionados para este destino.</p>'}<p><strong>Cubierto: ${esc(actual.coveredPercentageLabel)} · Pendiente: ${esc(actual.pendingPercentageLabel)} · Total: 100%</strong></p><p>La coincidencia del origen indica cuánto de su cuadro se reutiliza; no es el porcentaje que completa el destino.</p>${!card.selected&&card.projectedDestinationCompletion?.applicable?`<p>Si elige este tramo: cobertura ${esc(card.projectedDestinationCompletion.coveredPercentageLabel)}; pendiente ${esc(card.projectedDestinationCompletion.pendingPercentageLabel)}.</p>`:''}${complement}<small>El porcentaje cuenta cada referencia y la parte de su cantidad cubierta. Los consumibles se calculan por separado para compra.</small></div>`;
     }
     function renderPlan() {
       if(!overlay)return;
@@ -371,6 +374,7 @@
         return `<article class="equipment-draft-recommendation ${card.needsVerification?'needs-review':''} ${selected?'is-selected':''}" data-draft-recommendation="${esc(card.id)}"><div class="equipment-draft-recommendation-heading"><label class="equipment-draft-pair-choice"><input type="checkbox" data-draft-pair="${index}" aria-label="Seleccionar trasiego ${esc(card.fromLabel)} a ${esc(card.toLabel)}" ${selected?'checked':''} ${workBusy||!selectable?'disabled':''}><span><span class="equipment-draft-pair-title">${esc(card.fromLabel)} · ${esc(card.fromDayLabel)}</span><span aria-hidden="true">→</span><span class="equipment-draft-pair-title">${esc(card.toLabel)} · ${esc(card.toDayLabel)}</span></span></label><strong class="equipment-draft-coincidence">Coincidencia del origen: ${esc(card.percentageLabel)}</strong></div><div class="equipment-draft-pair-actions"><strong class="equipment-draft-pair-state">${card.status==='confirmed'?'Trasiego confirmado':selected?'Seleccionado':card.needsVerification?'Pendiente de verificar traslado':card.selectable===false?'Sin unidades propias disponibles':card.recommended?'Mayor coincidencia recomendada':'Alternativa disponible'}</strong><button type="button" data-draft-edit-pair="${index}" ${workBusy?'disabled':''}>Editar este trasiego</button>${[['transfer','PDF de este trasiego'],['unused','PDF de equipo no utilizado'],['completion','PDF de equipo pendiente']].map(([mode,label])=>`<button type="button" data-draft-download="${mode}" data-draft-report-pair="${index}" ${workBusy||typeof options.onDownload!=='function'?'disabled':''}>${label}</button>`).join('')}</div><p>${esc(card.recommendation)}</p><p class="equipment-draft-phase-explanation">${esc(phaseDetails(card))}</p>${coverageHtml(card)}${card.needsVerification?`<p><button type="button" data-draft-review-recommendation="${index}" ${workBusy?'disabled':''}>Verificar y agregar este trasiego</button></p>`:''}<details class="equipment-draft-pair-equipment" ${selected||card.recommended?'open':''}><summary>Ver equipo del trasiego</summary><div class="equipment-draft-equipment-lists"><section><h4>Equipo que se utilizará</h4>${equipment(card.usedItems)}</section>${card.showUnusedItems===false?'':`<section><h4>Equipo que no se utilizará</h4>${card.unusedExplanation?`<p class="equipment-draft-additional-note">${esc(card.unusedExplanation)}</p>`:''}${equipment(card.unusedItems)}</section>`}${card.showAdditionalItems===false?'':`<section class="equipment-draft-additional"><h4>Equipo adicional para completar el evento</h4>${card.additionalExplanation?`<p class="equipment-draft-additional-note">${esc(card.additionalExplanation)}</p>`:''}${equipment(card.additionalItems)}</section>`}</div></details></article>`;
       }).join('')}`:`<p>${esc(view.pendingMessage||'No hay un trasiego recomendado con los datos actuales.')}</p>`;
       host.querySelectorAll('[data-draft-pair]').forEach(input=>input.addEventListener('change',()=>togglePair(cards[Number(input.dataset.draftPair)])));
+      host.querySelectorAll('[data-draft-complete-destination]').forEach(button=>button.addEventListener('click',()=>addSafeComplement(button.dataset.draftCompleteDestination)));
       host.querySelectorAll('[data-draft-download][data-draft-report-pair]').forEach(button=>button.addEventListener('click',()=>{
         const card=cards[Number(button.dataset.draftReportPair)];
         return downloadReport(button.dataset.draftDownload,button,{fromEventId:card.fromEventId,toEventId:card.toEventId,...(card.deliveryPhase?{deliveryPhase:card.deliveryPhase}:{})});
@@ -553,6 +557,51 @@
         close();await refresh({force:true});if(generation===resetVersion)options.onStatus?.('Cambios aplicados al plan. Renta y compra usan esta selección; las cargas adicionales siguen siendo recomendaciones. No se registraron salidas físicas.');
       }catch(error){if(overlay&&version===modalVersion)status(error.message,true);}
       finally{if(overlay&&version===modalVersion){setBusy(false);renderPlan();}}
+    }
+    async function addSafeComplement(toEventId) {
+      if(!overlay||workBusy||confirmation)return;
+      const version=modalVersion;
+      if(sourceKey()!==openedSourceKey){status('Los eventos o el inventario cambiaron. Cierre y vuelva a abrir el trasiego.',true);return;}
+      // Recompute before presenting exact quantities. This action adds only a
+      // server-validated residual; the ordinary pair chooser may change an
+      // origin's destination and is intentionally not used for a complement.
+      if(!await recalculate(false)||!overlay||version!==modalVersion)return;
+      if(!allowed()||sourceKey()!==openedSourceKey){workPlan=null;renderPlan();status('Los eventos, el inventario o sus permisos cambiaron. Cierre y vuelva a abrir el trasiego.',true);return;}
+      const proposal=list(workPlan?.safeComplementRecommendations).find(entry=>entry.toEventId===toEventId&&entry.validated===true);
+      if(!proposal||!list(proposal.items).length){status('Ya no hay un complemento disponible que conserve los demás trasiegos. El saldo se mantiene pendiente.',true);return;}
+      const snapshot=copy(proposal),before={ids:[...workIds],edits:copy(workEdits),splitOrigins:[...workSplitOrigins],released:[...workReleasedDeliveryIds],approvals:[...workDeliveryApprovals],selected:copy(workPlan.selectedTransfers)},fingerprint=draftKey();
+      const source=workEvents.find(event=>event.id===snapshot.fromEventId),target=workEvents.find(event=>event.id===toEventId);
+      const label=event=>[event?.name,event?.place].filter(Boolean).join(' · ')||'Evento';
+      const amounts=snapshot.items.map(item=>`${item.quantity} × ${item.description}`).join('; ');
+      const split=list(snapshot.requiredSplitAuthorizations).length?' Este origen enviará equipo a más de un destino; confirma esta división sin retirar las cantidades ya asignadas.':'';
+      const message=`Desde ${label(source)} (${dateLabelForModal(localTime(source?.startAt).slice(0,10))}) hacia ${label(target)}: ${amounts}. ${snapshot.deliveryPhase==='event'?`Confirma que estas cantidades pueden llegar después del montaje y antes del inicio del evento (${localTime(snapshot.deliveryNeededAt).replace('T',' ')}). El equipo ya instalado sigue ocupado.`:`Entrega antes de ${localTime(snapshot.deliveryNeededAt).replace('T',' ')}.`}${split} Los demás trasiegos se conservan. Al aceptar, el equipo de este complemento queda asignado al destino y no se ofrece a otros eventos.`;
+      const restore=async message=>{
+        if(!overlay||version!==modalVersion)return;
+        workIds=before.ids;workEdits=before.edits;workSplitOrigins=before.splitOrigins;workReleasedDeliveryIds=new Set(before.released);workDeliveryApprovals=new Map(before.approvals);
+        await recalculate(false);if(overlay&&version===modalVersion)status(message,true);
+      };
+      confirmAction('Agregar complemento al trasiego',message,async()=>{
+        if(!overlay||version!==modalVersion)return;
+        if(sourceKey()!==openedSourceKey||draftKey()!==fingerprint){status('El plan cambió. Vuelva a revisar el complemento antes de aceptarlo.',true);return;}
+        workIds=[...new Set(list(snapshot.selectedTransferIds))];workEdits=copy(list(snapshot.transferEdits));
+        workSplitOrigins=[...new Set([...workSplitOrigins,...list(snapshot.requiredSplitAuthorizations)])];
+        for(const item of snapshot.items){
+          workReleasedDeliveryIds.delete(item.transferId);
+          if(snapshot.deliveryPhase==='event')workDeliveryApprovals.set(item.transferId,Number(item.totalQuantity??item.quantity));
+        }
+        renderPlan();
+        if(!await recalculate(false))return restore('No se pudo validar todo el complemento. Se conserva la selección anterior.');
+        if(!overlay||version!==modalVersion)return;
+        if(!allowed()||sourceKey()!==openedSourceKey){
+          workIds=before.ids;workEdits=before.edits;workSplitOrigins=before.splitOrigins;workReleasedDeliveryIds=new Set(before.released);workDeliveryApprovals=new Map(before.approvals);
+          workPlan=null;renderPlan();status('Los eventos, el inventario o sus permisos cambiaron durante el cálculo. Cierre y vuelva a abrir el trasiego.',true);return;
+        }
+        const selected=new Map(list(workPlan.selectedTransfers).map(route=>[route.id,Number(route.quantity)]));
+        const increased=new Map(snapshot.items.map(item=>[item.transferId,Number(item.totalQuantity??item.quantity)]));
+        if(before.selected.some(route=>selected.get(route.id)!==(increased.get(route.id)??Number(route.quantity)))||snapshot.items.some(item=>selected.get(item.transferId)!==Number(item.totalQuantity??item.quantity)))return restore('El complemento alteraría cantidades ya asignadas. Se conserva la selección anterior.');
+        workReviewedOrigins.add(snapshot.fromEventId);renderPlan();
+        status('Complemento seleccionado y equipo apartado en el borrador. Guarde y aplique para actualizar el resumen.');
+      },()=>status('Complemento cancelado. Se conserva la selección anterior.'));
     }
     async function selectVisibleRecommendations(cards,replaceOrigins=false) {
       // The short report may show a conditional match before its directed

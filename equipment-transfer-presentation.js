@@ -222,7 +222,10 @@
           && text(candidate.toEventId) === text(bundle.toEventId)).map(candidate => [text(candidate.warehouseInventoryId), candidate]));
         const routes = list(bundle.commonItems).map(item => {
           const candidate = proposed.get(text(item.warehouseInventoryId));
-          const availableQuantity = positive(comparison.transferableVector?.[item.warehouseInventoryId]);
+          // A theoretical overlap is insufficient when the current analysis
+          // excluded this reference (identity, inventory or classification).
+          const availableQuantity = candidate ? positive(candidate.maxQuantity ?? candidate.quantity)
+            : Array.isArray(plan.candidates) ? 0 : positive(comparison.transferableVector?.[item.warehouseInventoryId]);
           const requestedQuantity = candidate?.requestedQuantity ?? availableQuantity;
           return { ...item, availableQuantity, quantity: Math.min(availableQuantity, positive(requestedQuantity)),
             ...(text(candidate?.note) ? { note: text(candidate.note) } : {}),
@@ -407,6 +410,72 @@
     }
     const destinationCompletions = new Map();
     const acceptedCards = cards.filter(card => card.selected);
+    function safeComplementFor(toEventId, actual, requirements) {
+      const currentCandidates = new Map(list(plan.candidates).map(candidate => [text(candidate.id), candidate]));
+      const selectedIds = new Set(selected.filter(route => !route.confirmed && !route.agendaDecision).map(route => text(route.id || route.transferId)).filter(Boolean));
+      const pending = new Map(actual.items.map(item => [text(item.warehouseInventoryId), item]));
+      for (const supplied of list(plan.safeComplementRecommendations)) {
+        if (supplied?.validated !== true || supplied.requiresTimeVerification === true || text(supplied.toEventId) !== toEventId
+          || !text(plan.snapshotId) || supplied.baselineSnapshotId !== plan.snapshotId
+          || !text(plan.selectionSignature) || supplied.baseSelectionSignature !== plan.selectionSignature) continue;
+        const source = text(supplied.fromEventId), phase = text(supplied.deliveryPhase) || "setup";
+        const sourceCard = cards.find(card => card.fromEventId === source && card.toEventId === toEventId && (card.deliveryPhase || "setup") === phase);
+        if (!sourceCard || sourceCard.needsVerification) continue;
+        const fullIds = list(supplied.selectedTransferIds).map(text), fullSet = new Set(fullIds);
+        if (fullIds.length !== fullSet.size || [...selectedIds].some(id => !fullSet.has(id))) continue;
+        const edits = new Map(list(supplied.transferEdits).map(edit => [text(edit.id), edit]));
+        if (list(plan.transferEdits).some(edit => {
+          const next = edits.get(text(edit.id));
+          return !next || Number(next.quantity) < Number(edit.quantity) || text(next.note) !== text(edit.note);
+        })) continue;
+        if (selected.some(route => {
+          if (route.confirmed || route.agendaDecision) return false;
+          const candidate = currentCandidates.get(text(route.id || route.transferId));
+          const quantity = positive(edits.get(text(route.id || route.transferId))?.quantity ?? candidate?.defaultQuantity ?? candidate?.quantity);
+          return quantity + 1e-9 < positive(route.quantity);
+        })) continue;
+        const seenItems = new Set(), amounts = new Map(), items = []; let invalid = false;
+        for (const item of list(supplied.items)) {
+          const id = text(item.warehouseInventoryId), transferId = text(item.transferId), candidate = currentCandidates.get(transferId);
+          const quantity = positive(item.quantity), totalQuantity = positive(item.totalQuantity), requirement = pending.get(id);
+          const previouslySelected = selected.filter(route => !route.confirmed && text(route.id || route.transferId) === transferId)
+            .reduce((sum, route) => sum + positive(route.quantity), 0);
+          if (!candidate || candidate.requiresManualReview || text(candidate.fromEventId) !== source || text(candidate.toEventId) !== toEventId
+            || (text(candidate.deliveryPhase) || "setup") !== phase || text(candidate.warehouseInventoryId) !== id || !fullSet.has(transferId)
+            || !requirement || requirement.pendingIdentification || requirement.pendingClassification || requirement.preferredPurchase || requirement.procurementChoice
+            || !quantity || !totalQuantity || totalQuantity > positive(candidate.maxQuantity ?? candidate.quantity) + 1e-9
+            || Math.abs(totalQuantity - previouslySelected - quantity) > 1e-9 || seenItems.has(transferId)) { invalid = true; break; }
+          seenItems.add(transferId); amounts.set(id, (amounts.get(id) || 0) + quantity);
+          if (amounts.get(id) > positive(requirement.quantity) + 1e-9) { invalid = true; break; }
+          const finalQuantity = positive(edits.get(transferId)?.quantity ?? candidate.defaultQuantity ?? candidate.quantity);
+          if (Math.abs(finalQuantity - totalQuantity) > 1e-9) { invalid = true; break; }
+          items.push({ ...item, warehouseInventoryId: id, transferId, quantity, totalQuantity,
+            description: text(requirement.description) || text(candidate.description) || id });
+        }
+        if (invalid || !items.length) continue;
+        const increments = new Map(items.map(item => [item.transferId, item]));
+        const additionalItems = new Map(increments);
+        const projectedRoutes = acceptedCards.map(card => ({ ...card, usedItems: card.usedItems.map(item => {
+          const increment = increments.get(text(item.transferId));
+          if (!increment || card.fromEventId !== source || card.toEventId !== toEventId) return item;
+          additionalItems.delete(text(item.transferId)); return { ...item, quantity: increment.totalQuantity };
+        }) }));
+        projectedRoutes.push({ ...sourceCard, selected: false, status: "proposed", usedItems: [...additionalItems.values()].map(item => ({ ...item, quantity: item.totalQuantity })) });
+        const projected = destinationCompletion(requirements, projectedRoutes, { toEventId, provisional: true });
+        const incrementalCoverage = Math.max(0, projected.coveredCoverage - actual.coveredCoverage);
+        if (!(incrementalCoverage > 1e-12)) continue;
+        const incrementalPercentage = Number((projected.coveredPercentage - actual.coveredPercentage).toFixed(1));
+        return { ...supplied, fromEventId: source, toEventId, deliveryPhase: phase, fromLabel: sourceCard.fromLabel,
+          fromDayLabel: sourceCard.fromDayLabel, toLabel: sourceCard.toLabel, toDayLabel: sourceCard.toDayLabel,
+          deliveryNeededAt: text(supplied.deliveryNeededAt || sourceCard.deliveryNeededAt), items,
+          incrementalCoverage, incrementalPercentage, incrementalPercentageLabel: `${incrementalPercentage}%`,
+          coveredPercentageBefore: actual.coveredPercentage, projectedCoveredPercentage: projected.coveredPercentage,
+          projectedCoveredPercentageLabel: projected.coveredPercentageLabel,
+          pendingPercentageAfter: projected.pendingPercentage, pendingPercentageAfterLabel: projected.pendingPercentageLabel,
+          projectedDestinationCompletion: projected, validated: true, applied: false, provisional: true };
+      }
+      return null;
+    }
     for (const card of cards) {
       if (!destinationCompletions.has(card.toEventId)) {
         const requirements = completionFor(card.toEventId).requirements;
@@ -422,10 +491,12 @@
             requiresVerification: candidate.needsVerification || candidate.requiresDeliveryConfirmation,
             requiresDeliveryConfirmation: candidate.requiresDeliveryConfirmation,
             replacesOriginChoice: acceptedCards.some(route => route.fromEventId === candidate.fromEventId),
+            validated: false, requiresInventoryValidation: true,
             projectedCoveredPercentage: hypothetical.coveredPercentage, projectedPendingPercentage: hypothetical.pendingPercentage,
             projectedCoveredPercentageLabel: hypothetical.coveredPercentageLabel, projectedPendingPercentageLabel: hypothetical.pendingPercentageLabel,
             selected: false, provisional: true }] : [];
         });
+        actual.safeComplementRecommendation = safeComplementFor(card.toEventId, actual, requirements);
         destinationCompletions.set(card.toEventId, actual);
       }
       card.destinationCompletion = destinationCompletions.get(card.toEventId);
