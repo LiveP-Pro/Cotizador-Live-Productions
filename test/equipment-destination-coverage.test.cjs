@@ -298,7 +298,7 @@ test("el encabezado conserva un pendiente exacto aunque el redondeo de una canti
   assert.equal(header.proposedTotalPercentageLabel, ">99.9%"); assert.equal(header.proposedPendingPercentageLabel, "<0.1%");
   assert.equal(header.acceptedContributions[0].percentageLabel, ">99.9%");
   assert.equal(header.proposedComplete, false); assert.equal(header.status, "needs_review");
-  assert.equal(card.destinationCompletion.coveredPercentageLabel, "100%", "no se cambia el formato legacy del detalle ni las cifras numéricas");
+  assert.equal(card.destinationCompletion.coveredPercentageLabel, ">99.9%", "el detalle y el encabezado conservan el mismo saldo físico sin prometer el cien por ciento");
   assert.equal(card.destinationCompletion.items[0].quantity, 1);
 });
 
@@ -405,4 +405,94 @@ test("un equipo que no se envía sigue como sobrante del origen y adicional del 
   assert.equal(card.unusedItems.find(item => item.warehouseInventoryId === "consola").quantity, 2);
   assert.equal(card.additionalEquipmentItems.find(item => item.warehouseInventoryId === "consola").quantity, 3);
   assert.equal(card.destinationCompletion.pendingPercentage, 50);
+});
+
+test("80 más 15 más 5 usan la misma demanda del destino y solo el último aporte vacía el saldo", () => {
+  const demand = requirements({ unidades: 20 }), principal = route("principal", "A", { unidades: 16 });
+  const second = route("complemento-1", "B", { unidades: 3 }), last = route("complemento-2", "C", { unidades: 1 });
+  const before = copy({ demand, principal, second, last });
+  for (const [routes, percentages, covered, pending] of [
+    [[principal], [80], 80, 20], [[principal, second], [80, 15], 95, 5], [[principal, second, last], [80, 15, 5], 100, 0]
+  ]) {
+    const result = Presentation.destinationCompletion(demand, routes);
+    assert.equal(result.coverageBasis, "destination_required_equipment");
+    assert.deepEqual(result.contributions.map(origin => origin.percentage), percentages);
+    assert.equal(result.coveredPercentage, covered); assert.equal(result.pendingPercentage, pending);
+    assert.equal(result.isComplete, pending === 0); assert.equal(result.hasRemainingEquipment, pending !== 0);
+    assert.equal(result.items[0].quantity, pending / 5);
+    assert.equal(sumPercentages(result), 100);
+  }
+  assert.deepEqual({ demand, principal, second, last }, before);
+});
+
+test("el saldo físico pequeño se conserva en todas las etiquetas de cobertura y aportes", () => {
+  const result = Presentation.destinationCompletion(requirements({ unidades: 2000000 }), [route("principal", "A", { unidades: 1999999 })]);
+  assert.equal(result.coveredPercentage, 100, "la asignación numérica heredada conserva sus décimas");
+  assert.equal(result.pendingPercentage, 0); assert.equal(result.coveredPercentageLabel, ">99.9%");
+  assert.equal(result.pendingPercentageLabel, "<0.1%"); assert.equal(result.contributions[0].percentageLabel, ">99.9%");
+  assert.equal(result.hasRoundedRemainder, true); assert.equal(result.hasRemainingEquipment, true); assert.equal(result.isComplete, false);
+  assert.equal(result.coverageState, "partial"); assert.equal(result.items[0].quantity, 1);
+});
+
+test("un aporte positivo minúsculo no se muestra como cero ni convierte otro aporte parcial en cien", () => {
+  const demand = requirements({ unidades: 2000000 }), tiny = route("pequeño", "B", { unidades: 1 });
+  const partial = Presentation.destinationCompletion(demand, [tiny]);
+  assert.equal(partial.coveredPercentageLabel, "<0.1%"); assert.equal(partial.pendingPercentageLabel, ">99.9%");
+  assert.equal(partial.contributions[0].percentageLabel, "<0.1%"); assert.equal(partial.items[0].quantity, 1999999);
+  const complete = Presentation.destinationCompletion(demand, [route("principal", "A", { unidades: 1999999 }), tiny]);
+  assert.equal(complete.coveredPercentageLabel, "100%"); assert.equal(complete.pendingPercentageLabel, "0%");
+  assert.deepEqual(complete.contributions.map(origin => origin.percentageLabel), [">99.9%", "<0.1%"]);
+  assert.equal(complete.isComplete, true); assert.equal(complete.coverageState, "complete"); assert.equal(complete.items[0].quantity, 0);
+});
+
+test("el selector, la recomendación y el encabezado califican igual una proyección con equipo pendiente", () => {
+  const input = safeFixture(), row = input.plan.rows.find(row => row.warehouseInventoryId === "consola");
+  input.plan.rows = [row]; row.eventQuantities.destino = 2000000;
+  input.plan.selectedTransfers = input.plan.selectedTransfers.filter(route => route.warehouseInventoryId === "consola").map(route => ({ ...route, quantity: 1999998 }));
+  const proposal = input.plan.safeComplementRecommendations[0], item = proposal.items[0];
+  const candidate = input.plan.candidates.find(entry => entry.id === item.transferId);
+  candidate.quantity = 2; candidate.maxQuantity = 2; item.quantity = 1; item.totalQuantity = 1;
+  proposal.transferEdits = proposal.transferEdits.map(edit => ({ ...edit, quantity: input.plan.selectedTransfers.find(route => route.id === edit.id)?.quantity ?? edit.quantity }));
+  input.plan.safeComplementOptions = [copy(proposal)]; input.plan.conditionalComplementOptions = [];
+  const before = copy(input.plan), card = Presentation.build(input.plan, input.events, { includeAlternatives: true }).cards.find(card => card.fromEventId === "A");
+  const actual = card.destinationCompletion;
+  for (const suggestion of [actual.safeComplementRecommendation, ...actual.complementOptions]) {
+    assert.ok(suggestion); assert.equal(suggestion.incrementalPercentageLabel, "<0.1%");
+    assert.equal(suggestion.projectedCoveredPercentageLabel, ">99.9%"); assert.equal(suggestion.pendingPercentageAfterLabel, "<0.1%");
+    assert.equal(suggestion.projectedIsComplete, false); assert.equal(suggestion.projectedHasRemainingEquipment, true);
+    assert.equal(suggestion.projectedDestinationCompletion.items[0].quantity, 1);
+    assert.equal(suggestion.applied, false); assert.equal(suggestion.provisional, true);
+  }
+  assert.equal(card.headerCompletion.currentCoveredPercentageLabel, actual.coveredPercentageLabel);
+  assert.equal(card.headerCompletion.proposedTotalPercentageLabel, actual.complementOptions[0].projectedCoveredPercentageLabel);
+  assert.equal(card.headerCompletion.proposedComplete, false); assert.equal(actual.items[0].quantity, 2);
+  assert.deepEqual(input.plan, before);
+});
+
+test("equipo sin identificar o sin clasificación impide completar aunque los otros equipos estén cubiertos", () => {
+  for (const extra of [
+    { rowId: "sin-id", description: "Identificación pendiente", quantity: 1, pendingIdentification: true },
+    { warehouseInventoryId: "sin-tipo", description: "Clasificación pendiente", quantity: 1, pendingClassification: true }
+  ]) {
+    const result = Presentation.destinationCompletion(requirements({ unidades: 1 }, [extra]), [route("principal", "A", { unidades: 1, "sin-tipo": 1 })]);
+    assert.equal(result.isComplete, false); assert.equal(result.hasRemainingEquipment, true); assert.equal(result.coveredPercentageLabel, "50%");
+    assert.equal(result.items.find(row => row.description === extra.description).quantity, 1);
+  }
+});
+
+test("agrupar filas de una referencia conserva una identificación o clasificación pendiente en cualquier orden", () => {
+  for (const flag of ["pendingIdentification", "pendingClassification", "preferredPurchase", "procurementChoice"]) {
+    const input = fixture(), preview = Draft.analyze(input.events, input.inventory, input.options);
+    const plan = Draft.analyze(input.events, input.inventory, { ...input.options,
+      selectedTransferIds: preview.candidates.filter(candidate => candidate.toEventId === "destino").map(candidate => candidate.id) });
+    const original = plan.rows.find(row => row.warehouseInventoryId === "consola"); original.eventQuantities.destino = 2;
+    const review = { ...copy(original), id: "fila-revision", eventQuantities: { destino: 1 }, [flag]: flag === "procurementChoice" ? "rent" : true };
+    for (const order of [[review, ...plan.rows], [...plan.rows, review]]) {
+      const view = Presentation.build({ ...plan, rows: order }, input.events, { includeAlternatives: true });
+      const card = view.cards.find(card => card.fromEventId === "A" && card.toEventId === "destino");
+      assert.equal(card.destinationCompletion.isComplete, false, flag);
+      assert.equal(card.destinationCompletion.items.find(item => item.warehouseInventoryId === "consola").quantity, 3);
+      assert.notEqual(card.headerCompletion.status, "selected_complete");
+    }
+  }
 });

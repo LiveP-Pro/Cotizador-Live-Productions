@@ -29,15 +29,15 @@ function card(h, from = "A", to = "C") { return h.modal().querySelectorAll("[dat
 function request(h) { return h.calls.at(-1).body; }
 function selected(h) { return h.planFor(h.calls.at(-1)).selectedTransfers; }
 function recommended(element, label) { return (element.querySelector('.equipment-draft-safe-complement')?.querySelectorAll('li') || []).some(line =>
-  line.textContent.includes('desde Ensayo B') && line.querySelector('strong')?.textContent === `Hasta ${label}`); }
+  line.querySelector('.equipment-draft-complement-origin')?.textContent.includes('Ensayo B') && line.textContent.includes(`Aporta hasta ${label}`)); }
 
 test("recomienda el saldo exacto desde el viernes y un clic más aceptación completa el destino", async () => {
   const { h, events, stock } = fixture(); await h.api.show();
   const primary = card(h); assert.ok(primary);
   assert.match(primary.textContent, /Cubierto: 80% · Pendiente: 20%/);
-  assert.match(primary.textContent, /Selecciona de qué otro evento/);
+  assert.match(primary.textContent, /Completar este evento desde otro origen/);
   assert.ok(recommended(primary, '20%'));
-  assert.match(primary.textContent, /La coincidencia del origen.*no es el porcentaje que completa el destino/);
+  assert.match(primary.textContent, /Coincidencia del origen:.*la cobertura del destino es el porcentaje principal/);
   const before = copy(request(h));
   await primary.querySelector('[data-draft-complete-destination="C"]').emit("click"); await flush();
   assert.ok(h.get("[data-draft-confirm-accept]"));
@@ -118,8 +118,9 @@ test('el origen principal se elige arriba y el complemento aparece abajo aunque 
   const { h } = fixture({ pendingTravel: true }); await h.api.show();
   const primary = card(h), heading = primary.querySelector('[data-draft-header-completion="C"]'); assert.ok(heading);
   assert.match(heading.textContent, /80%/); assert.ok(recommended(primary, '20%'));
-  const additional = primary.querySelector('.equipment-draft-additional');
+  const additional = primary.querySelector('[data-draft-complement-selector="C"]');
   assert.ok(additional.querySelector('[data-draft-complete-destination="C"]'));
+  assert.equal(primary.querySelector('.equipment-draft-additional').querySelector('[data-draft-complete-destination]'), null);
   assert.equal(heading.querySelector('[data-draft-complete-destination="C"]'), null);
   assert.match(additional.textContent, /Requiere verificar traslado/);
   assert.match(additional.textContent, /Total al elegirlo: 100%/);
@@ -134,7 +135,7 @@ for (const close of ['cancel', 'close']) test(`cancelar la verificación del com
   await card(h).querySelector('[data-draft-complete-destination="C"]').emit('click'); await flush();
   assert.ok(h.get('[data-draft-verify-accept]')); await h.click(`[data-draft-confirm-${close}]`);
   assert.deepEqual(request(h), before); assert.equal(h.api.selection().deliveryAuthorizedTransferIds.length, 0);
-  assert.match(card(h).querySelector('.equipment-draft-additional').textContent, /Total al elegirlo: 100%/);
+  assert.match(card(h).querySelector('[data-draft-complement-selector]').textContent, /Total al elegirlo: 100%/);
 });
 
 test('verificar el viaje desde el encabezado y aceptar conserva otros destinos y completa el saldo', async () => {
@@ -177,7 +178,7 @@ test('el selector inferior permite elegir un origen distinto del recomendado y d
   assert.equal(remainder.querySelector('[data-draft-complement-source="E"]'), null);
   assert.match(remainder.querySelector('[data-draft-additional-items]').textContent, /Equipo qa-8/);
   assert.doesNotMatch(remainder.querySelector('[data-draft-additional-items]').textContent, /Equipo qa-9/);
-  await remainder.querySelector('[data-draft-complement-source="B"]').emit('click'); await flush(); await h.click('[data-draft-confirm-accept]');
+  await card(h).querySelector('[data-draft-complement-source="B"]').emit('click'); await flush(); await h.click('[data-draft-confirm-accept]');
   const completed = card(h); assert.match(completed.querySelector('.equipment-draft-header-completion').textContent, /Equipo al 100%/);
   assert.equal(completed.querySelector('[data-draft-additional-items]').textContent, '');
   assert.equal(completed.querySelector('[data-draft-complement-selector]'), null);
@@ -191,7 +192,7 @@ test('al llegar al 100 por ciento la lista de equipo queda vacía y los consumib
   await card(h).querySelector('[data-draft-complete-destination="C"]').emit('click'); await flush(); await h.click('[data-draft-confirm-accept]');
   const completed = card(h); assert.match(completed.querySelector('.equipment-draft-header-completion').textContent, /Equipo al 100%/);
   assert.equal(completed.querySelector('[data-draft-additional-items]').textContent, '');
-  assert.match(completed.querySelector('.equipment-draft-consumables').textContent, /Consumibles para preparar \/ compra/);
+  assert.match(completed.querySelector('.equipment-draft-consumables').textContent, /Consumibles requeridos · compra por separado/);
   assert.match(completed.querySelector('.equipment-draft-consumables').textContent, /3 ×Insumo sintético/);
   assert.equal(selected(h).some(route => route.warehouseInventoryId === 'consumo'), false);
 });

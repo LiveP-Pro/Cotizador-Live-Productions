@@ -28,27 +28,29 @@ function options(events) {
 }
 const analyze = (events, stock, extra = {}) => Draft.analyze(events, stock, { ...options(events), ...extra });
 
-test("el 100% gana al 10% aunque el viaje menor y el inventario limitado igualen sus vectores físicos", () => {
+test("una afinidad teórica mayor no desplaza la cobertura útil cuando el stock limita ambos trasiegos al mismo equipo propio", () => {
   const events = [event("origen", 5, { a: 10, b: 10 }), event("completo100", 6, { a: 10, b: 10 }), event("minimo10", 6, { a: 1, b: 1 })];
   const stock = inventory({ a: 1, b: 1 }), before = copy({ events, stock }), plan = analyze(events, stock);
   const pairs = plan.routePolicy.pairs.filter(pair => pair.fromEventId === "origen");
   assert.deepEqual(pairs.map(pair => pair.sourceCoverage).sort(), [.1, 1]);
   assert.deepEqual(pairs[0].transferableVector, pairs[1].transferableVector, "la prioridad no depende del tope físico empatado");
   assert.deepEqual(plan.routePolicy.primaryDestinations.map(pair => [pair.fromEventId, pair.toEventId]), [["origen", "completo100"]]);
-  assert.deepEqual(Presentation.build(plan).cards.map(card => [card.fromEventId, card.toEventId, card.percentage]), [["origen", "completo100", 100]]);
+  assert.deepEqual(plan.recommendationPolicy.primaryDestinations.map(pair => [pair.fromEventId, pair.toEventId]), [["origen", "minimo10"]]);
+  assert.deepEqual(Presentation.build(plan).cards.map(card => [card.fromEventId, card.toEventId, card.percentage]), [["origen", "minimo10", 10]]);
   assert.equal(plan.selectedTransfers.length, 0, "una recomendación no aplica trasiegos ni reduce renta");
   assert.equal(plan.rows.every(row => row.reusedUnits === 0), true);
   const report = Reporting.createEquipmentPlanningReportModel({ events, routeEstimates: options(events).routeEstimates }, stock, { now });
   const html = Reporting.renderEquipmentPlanningReportHtml(report, "transfer");
   assert.equal((html.match(/class="transfer-card"/g) || []).length, 1);
-  assert.match(html, /Coincidencia del origen: <strong>100%/); assert.doesNotMatch(html, /Evento minimo10/);
-  assert.match(html, /cobertura 10%; pendiente 90%/, "la cobertura parcial del destino es independiente de la afinidad del origen");
+  assert.match(html, /Coincidencia del origen: <strong>10%/); assert.doesNotMatch(html, /Evento completo100/);
+  assert.match(html, /cobertura 100%; pendiente 0%/, "la cobertura del destino se mide contra sus cantidades, sin presentar la afinidad como renta evitada");
   assert.deepEqual({ events, stock }, before);
 });
 
 test("una vista anterior nunca repite la propuesta menor junto a la coincidencia máxima", () => {
   const events = [event("origen", 5, { a: 10, b: 10 }), event("completo100", 6, { a: 10, b: 10 }), event("minimo10", 6, { a: 1, b: 1 })];
   const plan = analyze(events, inventory({ a: 1, b: 1 }));
+  delete plan.recommendationPolicy; // Simulate an older response without the new server-validated ranking.
   for (const bundle of plan.routeBundles) if (bundle.fromEventId === "origen") {
     bundle.recommended = bundle.toEventId === "minimo10";
     if (bundle.toEventId === "minimo10") bundle.commonItems.forEach(item => { item.ownTransferQuantity = 1; });

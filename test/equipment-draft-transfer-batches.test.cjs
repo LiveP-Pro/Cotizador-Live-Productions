@@ -39,7 +39,7 @@ test("otro lote conserva la elección anterior y muestra el nuevo destino con ma
   h.setEvents([...h.events(), ...input.events.slice(2, 5)]);
   const sourceBefore = h.events().map(event => copy({ id: event.id, sourceCells: event.sourceCells, sections: event.sections }));
   await h.api.show();
-  assert.equal(h.get("[data-draft-totals]").textContent, "Tienes 5 eventos · 3 trasiegos disponibles · 1 seleccionado");
+  assert.equal(h.get("[data-draft-totals]").textContent, "Tienes 5 eventos · 3 opciones de trasiego · 1 seleccionado");
   assert.equal(cards(h).length, 3);
   assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /nuevo-completo/.test(card.textContent) && /Coincidencia del origen: 100%/.test(card.textContent)));
   assert.ok(cards(h).some(card => /nuevo-parcial/.test(card.textContent) && !card.querySelector('[data-draft-pair]').checked), "la alternativa del 50% permanece disponible sin darle crédito de inventario");
@@ -100,12 +100,12 @@ test("aplicar una ruta lista no considera rechazado otro origen cuyo traslado si
   const h = setup(input.events.slice(0, 5), input);
   await h.api.show();
   assert.equal(cards(h).length, 3);
-  assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /verificar traslado/.test(card.textContent)));
+  assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /verificar traslado/i.test(card.textContent)));
   await h.apply();
   assert.equal(h.api.selection().selectedTransferIds.length, 1);
   await h.api.show();
   assert.equal(cards(h).length, 3);
-  assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /verificar traslado/.test(card.textContent)), "no se oculta una propuesta que el usuario no descartó");
+  assert.ok(cards(h).some(card => /nuevo-origen/.test(card.textContent) && /verificar traslado/i.test(card.textContent)), "no se oculta una propuesta que el usuario no descartó");
 });
 
 test("corregir horarios o equipo del mismo origen o destino reabre su comparación sin borrar rechazos ajenos", async () => {

@@ -203,7 +203,7 @@ test("endpoint de trasiego usa inventario vigente, entrega PDF autenticado y no 
   Object.assign(h.api, reporting, { os,
     async generatePdf(markup, target) {
       printed++; assert.match(markup, /trasiego/i); assert.match(markup, /2 eventos analizados/);
-      assert.match(markup, /verificar traslado/i);
+      assert.match(markup, /verifi(?:car|que)(?: el)? traslado/i);
       assert.doesNotMatch(markup, /Resumen final|Pendientes por resolver|Detalle del equipo por evento/);
       assert.match(markup, /Unidad sintética de audio/);
       tempPaths.push(path.dirname(target)); await fs.promises.writeFile(target, "%PDF-synthetic-transfer-report");

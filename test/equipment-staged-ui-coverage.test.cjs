@@ -36,8 +36,10 @@ async function toggle(h, from = "B", phase = "event") {
 }
 function selectedPlan(h) { return h.calls.at(-1)?.body || {}; }
 function contribution(element, from, percentage) {
-  return element.querySelectorAll("li").some(line => line.textContent.includes(`desde Evento ${from}`)
-    && line.querySelector("strong")?.textContent === percentage);
+  if(percentage.startsWith('Hasta '))return element.querySelectorAll('.equipment-draft-complement-selector').some(selector=>selector.querySelectorAll('li').some(line=>
+    line.querySelector('.equipment-draft-complement-origin')?.textContent.includes(`Evento ${from}`)&&line.textContent.includes(`Aporta hasta ${percentage.slice(6)}`)));
+  return element.querySelectorAll('.equipment-draft-header-contributions').some(host=>host.querySelectorAll('p').some(line=>
+    line.textContent.includes(`desde Evento ${from}`)&&line.querySelector('strong')?.textContent===percentage));
 }
 async function acceptLate(h) {
   await toggle(h);
@@ -51,7 +53,7 @@ test("el montaje recibe 80% y la propuesta posterior al montaje explica el 20% r
   const setup = card(h, "A", "setup"), late = card(h, "B", "event");
   assert.ok(setup); assert.ok(late);
   assert.match(setup.textContent, /Coincidencia del origen: 100%/);
-  assert.ok(contribution(setup, "A", "80%")); assert.match(setup.textContent, /Cubierto: 80% · Pendiente: 20% · Total: 100%/);
+  assert.ok(contribution(setup, "A", "80%")); assert.match(setup.textContent, /Cubierto: 80% · Pendiente: 20%/);
   assert.ok(contribution(setup, "B", "Hasta 20%"));
   assert.match(late.textContent, /después del montaje/); assert.match(late.textContent, /2026-12-12 16:00/);
   assert.equal(late.querySelector("[data-draft-pair]").checked, false);
@@ -73,7 +75,7 @@ for (const close of ["cancel", "close"]) test(`cancelar mediante ${close} no sel
 test("aceptar el complemento completa el 100% y guardar aplica solo el plan de entrega sin modificar los cuadros fuente", async () => {
   const { h, events, stock } = fixture(); await h.api.show(); await acceptLate(h);
   assert.equal(card(h, "B", "event").querySelector("[data-draft-pair]").checked, true);
-  assert.match(card(h, "A", "setup").textContent, /Cubierto: 100% · Pendiente: 0% · Total: 100%/);
+  assert.match(card(h, "A", "setup").textContent, /Cubierto: 100% · Pendiente: 0%/);
   assert.ok(contribution(card(h, "A", "setup"), "A", "80%")); assert.ok(contribution(card(h, "A", "setup"), "B", "20%"));
   assert.equal(h.updates.length, 0); assert.deepEqual(h.events(), events);
   const request = selectedPlan(h);

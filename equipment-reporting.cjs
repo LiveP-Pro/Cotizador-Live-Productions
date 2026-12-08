@@ -758,9 +758,11 @@ function transferPhaseAndCoverageHtml(card, model) {
   const coverage=card.destinationCompletion;
   if(!coverage?.applicable)return `<p>${html(phase)}</p>`;
   const origins=list(coverage.contributions).filter(origin=>!model.transferReportPair||origin.fromEventId===card.fromEventId).map(origin=>`<li><strong>${html(origin.percentageLabel)}</strong> desde ${html(origin.fromLabel)} · ${html(origin.fromDayLabel)}${origin.deliveryPhase==='event'?' · complemento antes del evento':' · carga para montaje/inicio'}</li>`).join('');
-  const otherContribution=model.transferReportPair?list(coverage.contributions).filter(origin=>origin.fromEventId!==card.fromEventId).reduce((sum,origin)=>sum+Number(origin.percentage||0),0):0;
+  const otherContribution=model.transferReportPair?list(coverage.contributions).filter(origin=>origin.fromEventId!==card.fromEventId).reduce((sum,origin)=>sum+Number(origin.coverage??Number(origin.percentage||0)/100),0):0;
+  const otherRounded=Math.round(otherContribution*1000)/10;
+  const otherLabel=otherContribution>0&&otherRounded===0?'<0.1%':otherContribution<1&&otherRounded===100?'>99.9%':`${otherRounded}%`;
   const proposed=!card.selected&&card.projectedDestinationCompletion?.applicable?`<p>Si elige este tramo: cobertura ${html(card.projectedDestinationCompletion.coveredPercentageLabel)}; pendiente ${html(card.projectedDestinationCompletion.pendingPercentageLabel)}. Propuesta sin aplicar.</p>`:'';
-  return `<div class="delivery-coverage"><p>${html(phase)}</p><h3>Cobertura del equipo del destino</h3>${origins?`<ul>${origins}</ul>`:'<p>Sin aporte seleccionado desde este origen.</p>'}${otherContribution?`<p>Otros trasiegos seleccionados aportan: ${html(Math.round(otherContribution*10)/10)}%.</p>`:''}<p><strong>Cubierto: ${html(coverage.coveredPercentageLabel)} · Pendiente: ${html(coverage.pendingPercentageLabel)} · Total: 100%</strong></p>${proposed}<p>Porcentaje por referencia y proporción de cantidad cubierta. Los consumibles se calculan por separado para compra.</p></div>`;
+  return `<div class="delivery-coverage"><p>${html(phase)}</p><h3>Cobertura del equipo del destino</h3>${origins?`<ul>${origins}</ul>`:'<p>Sin aporte seleccionado desde este origen.</p>'}${otherContribution?`<p>Otros trasiegos seleccionados aportan: ${html(otherLabel)}.</p>`:''}<p><strong>Cubierto: ${html(coverage.coveredPercentageLabel)} · Pendiente: ${html(coverage.pendingPercentageLabel)}</strong></p>${proposed}<p>Porcentaje por referencia y proporción de cantidad cubierta. Los consumibles se calculan por separado para compra.</p></div>`;
 }
 function renderEquipmentTransferReportHtml(model) {
   if (model.transferReportView === "unused") return renderEquipmentUnusedTransferReportHtml(model);

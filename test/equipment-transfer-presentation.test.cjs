@@ -59,6 +59,9 @@ test("la vista nunca convierte una ruta día uno a tres ni un solapamiento en re
 
 test("una condición de viaje respeta el límite físico y no inventa prioridad ante un empate de coincidencia", () => {
   const input = fixture(), plan = analyze(input), bundle = plan.routeBundles.find(bundle => bundle.recommended);
+  // An older response may only contain bundles and affinity comparisons.
+  // The current engine policy is never inferred again from hand-edited data.
+  delete plan.recommendationPolicy;
   bundle.recommended = false; bundle.status = "review"; bundle.timing.requiresTimeConfirmation = true;
   const before = clone(plan), view = Presentation.build(plan);
   assert.equal(view.cards.length, 1); assert.equal(view.cards[0].status, "verify");
@@ -85,7 +88,7 @@ test("una coincidencia única del 90% se muestra para revisar aunque los vectore
   const view = Presentation.build(plan);
   assert.equal(view.cards.length, 1); assert.equal(view.cards[0].toEventId, "coincide90");
   assert.equal(view.cards[0].percentage, 90); assert.equal(view.cards[0].status, "verify");
-  assert.equal(view.cards[0].needsVerification, true); assert.match(view.cards[0].recommendation, /verificar traslado/);
+  assert.equal(view.cards[0].needsVerification, true); assert.match(view.cards[0].recommendation, /[Vv]erifi(?:car|que) (?:el )?traslado/);
   assert.equal(view.cards[0].usedItems.length, 9);
   const pair = plan.routePolicy.pairs.find(pair => pair.fromEventId === "origen" && pair.toEventId === "coincide90");
   for (const item of view.cards[0].usedItems) assert.ok(item.quantity <= pair.transferableVector[item.warehouseInventoryId]);

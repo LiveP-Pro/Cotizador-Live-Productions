@@ -1,10 +1,11 @@
 (function (root, factory) {
   "use strict";
   const api = factory(typeof module === "object" && module.exports ? () => require("./equipment-event-store.cjs") : null,
-    typeof module === "object" && module.exports ? () => require("./equipment-import-identity.js") : () => root.EquipmentImportIdentity);
+    typeof module === "object" && module.exports ? () => require("./equipment-import-identity.js") : () => root.EquipmentImportIdentity,
+    typeof module === "object" && module.exports ? () => require("./equipment-transfer-priority.cjs") : null);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.EquipmentDraftLogistics = api;
-})(typeof globalThis === "object" ? globalThis : this, function (getEngine, getImportIdentity) {
+})(typeof globalThis === "object" ? globalThis : this, function (getEngine, getImportIdentity, getTransferPriority) {
   "use strict";
 
   const list = (value) => Array.isArray(value) ? value : [];
@@ -393,6 +394,11 @@
         localTime: engine.localTime, reservationStartAt: engine.eventReservationStartAt, fingerprint,
         routePolicy: baseline.logistics?.routePolicy
       }) : [];
+      const recommendationPolicy = typeof getTransferPriority === "function" ? getTransferPriority().evaluate({
+        events: originalEvents, rows, candidates, bundles, selected, actualTransfers, scenario,
+        calculate: selection => (engine.calculateEquipmentCustodyScenario || engine.calculateAvailability)(deliveryEventsForSelection(selection), inventory, {
+          ...calculationOptions, transfers: [...actualTransfers, ...selection.map(routeTransfer)] })
+      }) : null;
 
       const selectionSignature = `draft-selection-${fingerprint(selected.map(route => ({ id: route.id, quantity: route.quantity, note: route.note || "" })).sort((a, b) => a.id.localeCompare(b.id)))}`;
       const safeComplementRecommendations = [];
@@ -524,7 +530,7 @@
         eventDeliveryPlans: deliveryEventsForSelection().map(event => ({ eventId: event.id, equipmentDeliveryPlan: copy(list(event.equipmentDeliveryPlan)) })),
         deliveryAuthorizedTransferIds: selected.filter(candidate => candidate.deliveryPhase === "event" && deliveryAuthorizations.has(candidate.id)).map(candidate => candidate.id),
         releasedDeliveryTransferIds,
-        routeBundles: bundles, preloadsApplied: false,
+        routeBundles: bundles, recommendationPolicy, preloadsApplied: false,
         routePolicy: copy(baseline.logistics?.routePolicy || {}), operationalCalendar: copy(baseline.logistics?.routePolicy?.operationalCalendar || []),
         splitAuthorizedOrigins,
         transferEdits: [...transferEdits.values()].filter((edit) => byCandidateId.has(edit.id)).map(copy),

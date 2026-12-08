@@ -14,7 +14,7 @@ function setup(){const h=harness({events:sixEvents(),estimates:[{fromPlace:'Luga
 
 test('al abrir trasiego muestra seis eventos y permite elegir la recomendación con días, porcentaje y tres listas',async()=>{
  const h=setup(),before=copy(h.events()),stock=copy(h.stock());await h.api.show();
- assert.equal(h.get('[data-draft-totals]').textContent,'Tienes 6 eventos · 1 trasiego disponible · 1 seleccionado');
+ assert.equal(h.get('[data-draft-totals]').textContent,'Tienes 6 eventos · 1 opción de trasiego · 1 seleccionado');
  const cards=h.modal().querySelectorAll('[data-draft-recommendation]');assert.equal(cards.length,1);
  const card=cards[0];assert.match(card.textContent,/Evento origen/);assert.match(card.textContent,/jueves 26\/11\/2026/);
  assert.match(card.textContent,/Montaje · Evento destino/);assert.match(card.textContent,/viernes 27\/11\/2026/);assert.match(card.textContent,/Coincidencia del origen: 50%/);
@@ -27,7 +27,11 @@ test('al abrir trasiego muestra seis eventos y permite elegir la recomendación 
  assert.equal(card.querySelector('[data-draft-pair]').checked,true);
  assert.equal(h.modal().querySelectorAll('textarea,table').length,0);
  assert.ok(h.modal().querySelectorAll('input').every(input=>input.attributes.type==='checkbox'));
- assert.equal(card.querySelectorAll('summary').length,1);
+ assert.equal(card.querySelectorAll('summary').length,2);
+ assert.equal(card.querySelectorAll('.equipment-draft-header-completion').length,1);
+ assert.equal(card.querySelector('.equipment-draft-destination-coverage'),null,'la cobertura no se repite en otro bloque');
+ assert.match(card.querySelector('.equipment-draft-criteria').textContent,/Coincidencia del origen: 50%/);
+ assert.equal(card.querySelector('.equipment-draft-coincidence'),null,'la afinidad del origen no es el indicador principal');
  assert.doesNotMatch(h.modal().textContent,/Resumen de equipo|Renta con esta selección|Compra pendiente|Calendario operativo|Comparar orígenes|Comparar destinos|Nota fuente conservada/);
  assert.deepEqual(h.events(),before);assert.deepEqual(h.stock(),stock);assert.equal(h.updates.length,0);
 });

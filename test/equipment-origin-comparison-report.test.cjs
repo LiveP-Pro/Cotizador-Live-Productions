@@ -29,7 +29,7 @@ test("el HTML presenta solo el origen elegido y Excel conserva la comparativa co
   assert.equal(preferred.destinationCoverage, 0.8);
   const html = Reporting.renderEquipmentPlanningReportHtml(plan);
   assert.doesNotMatch(html, /Orígenes comparados para cada montaje o evento|Liberación real del origen/);
-  assert.match(html, /Se recomienda trasegar este equipo al siguiente evento/);
+  assert.match(html, /Se recomienda este trasiego para cubrir equipo pendiente del destino y concentrar la carga/);
   assert.equal(plan.draftLogistics.selectedTransfers.length, 0, "los minutos confirmados permiten recomendar sin aplicar unidades automáticamente");
   assert.doesNotMatch(html, /Trasiego elegido para este plan|Trasiego confirmado/);
   assert.match(html, /Sitio grande &lt;ruta&gt;/);

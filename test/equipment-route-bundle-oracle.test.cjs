@@ -163,6 +163,7 @@ test("equipo coincidente conserva su puntuación y el viaje verificado desempata
 test("cancelar la confirmación conserva borrador editable, aceptar aplica una sola vez y no toca el inventario", async () => {
   const h = harness(), beforeEvents = JSON.stringify(h.events()), beforeStock = JSON.stringify(h.stock());
   await h.api.show(); await h.openEditor();
+  const editedId = h.planFor(h.calls.at(-1)).candidates[0].id;
   const quantity = h.get('[data-draft-quantity="0"]'); assert.ok(quantity); quantity.value = "1";
   const note = h.get('[data-draft-note="0"]'); assert.ok(note); note.value = "  Nota editada del trasiego  ";
   await h.click('[data-draft-save-edit="0"]');
@@ -173,8 +174,13 @@ test("cancelar la confirmación conserva borrador editable, aceptar aplica una s
   assert.equal(h.get('[data-draft-quantity="0"]').value, "1");
   await h.click("[data-draft-apply]"); await h.click("[data-draft-confirm-accept]");
   assert.equal(h.updates.length, 1); assert.equal(h.api.isOpen(), false); assert.equal(JSON.stringify(h.stock()), beforeStock);
-  const options = h.api.requestOptions(); assert.equal(options.transferEdits.length, 1); assert.equal(options.transferEdits[0].quantity, 1);
-  assert.match(options.transferEdits[0].note, /Nota editada/);
+  const options = h.api.requestOptions(), edited = options.transferEdits.find(edit => edit.id === editedId);
+  assert.ok(edited); assert.equal(edited.quantity, 1); assert.match(edited.note, /Nota editada/);
+  const applied = h.planFor(h.calls.at(-1)).selectedTransfers;
+  assert.equal(applied.find(route => route.id === editedId).quantity, 1);
+  assert.ok(applied.filter(route => route.id !== editedId).every(route => route.quantity === 3), "la edición conserva las cantidades de los otros trasiegos aceptados");
+  for (const route of applied) assert.equal(options.transferEdits.find(edit => edit.id === route.id)?.quantity, route.quantity,
+    "cada carga aceptada conserva una cantidad explícita; las demás ya no dependen de defaults cambiantes");
   assert.ok(h.calls.every(call => call.url === "/api/cuadros-equipo/reportes/provisional" && call.body.mode === "plan"));
 });
 

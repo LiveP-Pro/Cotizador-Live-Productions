@@ -9,6 +9,17 @@
   const text = value => String(value ?? "").trim();
   const pairKey = (from, to) => JSON.stringify([text(from), text(to)]);
   const positive = value => Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : 0;
+  // Labels must never turn a rounded ratio into a physical promise. Keep the
+  // allocated numeric tenths for additive totals, while spelling out positive
+  // fractions that round to either boundary. `complete` is checked against
+  // quantities, not against the displayed percentage.
+  function percentageLabel(percentage, hasQuantity, complete = false) {
+    if (complete) return "100%";
+    if (!hasQuantity) return "0%";
+    if (percentage <= 0) return "<0.1%";
+    if (percentage >= 100) return ">99.9%";
+    return `${percentage}%`;
+  }
   function dominates(a = {}, b = {}, less = false) {
     let strict = false;
     for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) {
@@ -70,7 +81,8 @@
       coveredPercentage: referenceCount ? 0 : null, pendingPercentage: referenceCount ? 100 : null,
       coveredPercentageLabel: referenceCount ? "0%" : "No aplica", pendingPercentageLabel: referenceCount ? "100%" : "No aplica",
       items: [...requirements.values()].map(row => ({ ...row, incomingQuantity: 0, quantity: row.requiredQuantity })),
-      provisional: options.provisional === true };
+      provisional: options.provisional === true, hasRemainingEquipment: referenceCount > 0, isComplete: false,
+      hasRoundedRemainder: false, coverageState: referenceCount ? "empty" : "not_applicable", coverageBasis: "destination_required_equipment" };
     if (!referenceCount) return result;
     const remaining = new Map(result.items.map(row => [row.warehouseInventoryId ? `physical:${row.warehouseInventoryId}` : `unresolved:${row.rowId}`, row.requiredQuantity]));
     const origins = new Map(), seen = new Set();
@@ -121,15 +133,26 @@
     }
     for (const part of parts) {
       const percentage = part.units / 10;
-      if (part.pending) { result.pendingPercentage = percentage; result.pendingPercentageLabel = `${percentage}%`; }
-      else { part.origin.percentage = percentage; part.origin.percentageLabel = `${percentage}%`; }
+      if (part.pending) result.pendingPercentage = percentage;
+      else part.origin.percentage = percentage;
     }
     result.coveredPercentage = (1000 - parts.find(part => part.pending).units) / 10;
-    result.coveredPercentageLabel = `${result.coveredPercentage}%`;
     result.items = result.items.map(row => {
       const quantity = remaining.get(row.warehouseInventoryId ? `physical:${row.warehouseInventoryId}` : `unresolved:${row.rowId}`) || 0;
       return { ...row, incomingQuantity: row.requiredQuantity - quantity, quantity };
     });
+    result.hasRemainingEquipment = result.items.some(row => positive(row.quantity));
+    result.isComplete = !result.hasRemainingEquipment;
+    const hasIncomingEquipment = result.items.some(row => positive(row.incomingQuantity));
+    result.hasRoundedRemainder = result.hasRemainingEquipment && result.pendingPercentage === 0;
+    result.coverageState = result.isComplete ? "complete" : hasIncomingEquipment ? "partial" : "empty";
+    result.coveredPercentageLabel = percentageLabel(result.coveredPercentage, hasIncomingEquipment, result.isComplete);
+    result.pendingPercentageLabel = percentageLabel(result.pendingPercentage, result.hasRemainingEquipment, !hasIncomingEquipment);
+    for (const origin of result.contributions) {
+      const coversWholeDestination = result.items.every(row => row.warehouseInventoryId
+        && positive(origin.quantityByReference[row.warehouseInventoryId]) >= row.requiredQuantity);
+      origin.percentageLabel = percentageLabel(origin.percentage, origin.coverage > 0, coversWholeDestination);
+    }
     return result;
   }
   function build(input, suppliedEvents, options = {}) {
@@ -166,8 +189,22 @@
       && Object.values(pair.transferableVector || {}).some(quantity => positive(quantity)) && !selectedOrigins.has(text(pair.fromEventId)));
     const comparablePairs = pairs.filter(pair => pair.allowed === true && consecutivePair(pair) && pair.timing?.feasible === true
       && Object.values(pair.transferableVector || {}).some(quantity => positive(quantity)));
+    const recommendationPolicy = plan.recommendationPolicy;
+    const priorityEvaluated = recommendationPolicy?.version === "rental-impact-v1" && recommendationPolicy.evaluated === true;
+    const primaryDecisions = priorityEvaluated ? list(recommendationPolicy.primaryDestinations).flatMap(decision => {
+      const pair = comparablePairs.find(pair => text(pair.fromEventId) === text(decision.fromEventId)
+        && text(pair.toEventId) === text(decision.toEventId)
+        && (text(pair.deliveryPhase) || "setup") === (text(decision.deliveryPhase) || "setup"));
+      const ids = list(decision.transferIds).map(text), candidates = ids.map(id => list(plan.candidates).find(candidate => text(candidate.id) === id));
+      const validQuantities = ids.length > 0 && new Set(ids).size === ids.length && candidates.every(candidate => candidate
+        && text(candidate.fromEventId) === text(decision.fromEventId) && text(candidate.toEventId) === text(decision.toEventId)
+        && (text(candidate.deliveryPhase) || "setup") === (text(decision.deliveryPhase) || "setup")
+        && positive(candidate.recommendedQuantity) > 0 && positive(candidate.recommendedQuantity) <= positive(candidate.maxQuantity ?? candidate.quantity));
+      return pair && validQuantities ? [{ decision, pair, candidates }] : [];
+    }) : [];
     const bestMatches = new Set();
-    for (const origin of new Set(comparablePairs.map(pair => text(pair.fromEventId)))) {
+    for (const { pair } of primaryDecisions) bestMatches.add(pairKey(pair.fromEventId, pair.toEventId));
+    for (const origin of priorityEvaluated ? [] : new Set(comparablePairs.map(pair => text(pair.fromEventId)))) {
       const matches = comparablePairs.filter(pair => text(pair.fromEventId) === origin && pair.sourceCoverage !== null && pair.sourceCoverage !== undefined
         && Number.isFinite(Number(pair.sourceCoverage)) && Number(pair.sourceCoverage) >= 0 && Number(pair.sourceCoverage) <= 1);
       const highest = Math.max(...matches.map(pair => Number(pair.sourceCoverage)));
@@ -176,9 +213,10 @@
       // tie-break by venue, event name or the order of the source sheets.
       if (best.length === 1) bestMatches.add(pairKey(best[0].fromEventId, best[0].toEventId));
     }
-    const conditionalDestinations = [];
+    const conditionalDestinations = primaryDecisions.filter(({ decision, pair }) => decision.requiresTimeVerification === true
+      && !selectedOrigins.has(text(pair.fromEventId))).map(({ pair }) => pair);
     const highestCoverageByOrigin = new Map();
-    for (const origin of new Set(conditionalPairs.map(pair => pair.fromEventId))) {
+    for (const origin of priorityEvaluated ? [] : new Set(conditionalPairs.map(pair => pair.fromEventId))) {
       const options = conditionalPairs.filter(pair => pair.fromEventId === origin && pair.sourceCoverage !== null && pair.sourceCoverage !== undefined
         && Number.isFinite(Number(pair.sourceCoverage)) && Number(pair.sourceCoverage) >= 0 && Number(pair.sourceCoverage) <= 1);
       const highest = Math.max(...options.map(pair => Number(pair.sourceCoverage)));
@@ -193,6 +231,10 @@
     const conditionalKeys = new Set();
     for (const target of new Set(conditionalDestinations.map(pair => pair.toEventId))) {
       const origins = conditionalDestinations.filter(pair => pair.toEventId === target);
+      if (priorityEvaluated) {
+        for (const pair of origins) conditionalKeys.add(pairKey(pair.fromEventId, pair.toEventId));
+        continue;
+      }
       const frontier = origins.filter(candidate => !origins.some(other => other !== candidate && dominates(other.transferableVector, candidate.transferableVector)));
       // Do not invent an allocation between overlapping or incomparable
       // sources while the server still requires a verified travel plan.
@@ -218,16 +260,22 @@
       if (includeAlternatives) {
         const comparison = bundle.comparison || pairs.find(pair => pairKey(pair.fromEventId, pair.toEventId) === key) || {};
         if (comparison.allowed !== true || !consecutivePair(comparison) || bundle.timing?.feasible !== true) continue;
+        const primary = primaryDecisions.find(({ pair }) => pairKey(pair.fromEventId, pair.toEventId) === key);
         const proposed = new Map(list(plan.candidates).filter(candidate => text(candidate.fromEventId) === text(bundle.fromEventId)
           && text(candidate.toEventId) === text(bundle.toEventId)).map(candidate => [text(candidate.warehouseInventoryId), candidate]));
         const routes = list(bundle.commonItems).map(item => {
-          const candidate = proposed.get(text(item.warehouseInventoryId));
+          const recommended = primary?.candidates.find(candidate => text(candidate.warehouseInventoryId) === text(item.warehouseInventoryId));
+          const candidate = recommended || proposed.get(text(item.warehouseInventoryId));
           // A theoretical overlap is insufficient when the current analysis
           // excluded this reference (identity, inventory or classification).
           const availableQuantity = candidate ? positive(candidate.maxQuantity ?? candidate.quantity)
             : Array.isArray(plan.candidates) ? 0 : positive(comparison.transferableVector?.[item.warehouseInventoryId]);
-          const requestedQuantity = candidate?.requestedQuantity ?? availableQuantity;
-          return { ...item, availableQuantity, quantity: Math.min(availableQuantity, positive(requestedQuantity)),
+          // A primary recommendation is an exact, jointly validated shipment,
+          // not every editable maximum belonging to the same pair. Keep other
+          // candidates available to the editor without adding them to its load.
+          const requestedQuantity = primary ? recommended ? Math.min(positive(recommended.recommendedQuantity),
+            positive(recommended.requestedQuantity ?? recommended.recommendedQuantity)) : 0 : candidate?.requestedQuantity ?? availableQuantity;
+          return { ...item, transferId: text(candidate?.id || item.transferId), availableQuantity, quantity: Math.min(availableQuantity, positive(requestedQuantity)),
             ...(text(candidate?.note) ? { note: text(candidate.note) } : {}),
             fromEventId: bundle.fromEventId, toEventId: bundle.toEventId };
         }).filter(item => item.availableQuantity > 0);
@@ -236,7 +284,7 @@
           : bestMatches.has(key) ? "recommended" : "alternative" });
         continue;
       }
-      const recommended = bundle.recommended === true;
+      const recommended = bundle.recommended === true && (!priorityEvaluated || bestMatches.has(key));
       const highestCoverage = highestCoverageByOrigin.get(text(bundle.fromEventId));
       const coverage = bundle.sourceCoverage ?? bundle.comparison?.sourceCoverage;
       // An older plan may still mark a lower-score route as recommended.
@@ -295,6 +343,14 @@
       const toLabel = deliveryPhase === "event" ? `Complemento antes del evento · ${destination}`
         : to.setupApplies !== false && (to.setupAt || comparison.toOperation === "setup" || bundle.toOperation === "setup") ? `Montaje · ${destination}` : destination;
       const selected = ["selected", "confirmed"].includes(value.status);
+      const evaluatedBasis = priorityEvaluated ? primaryDecisions.find(({ pair }) => pairKey(pair.fromEventId, pair.toEventId) === key)?.decision : null;
+      const bundleBasis = priorityEvaluated && bundle.recommendationBasis?.version === recommendationPolicy.version ? bundle.recommendationBasis : null;
+      const rentalReductionByReference = list(evaluatedBasis?.rentalReductionByReference
+        || (bundleBasis?.evaluated === true ? bundle.rentalBenefitByReference : [])).filter(entry => text(entry.warehouseInventoryId)
+        && positive(entry.reduction) && Number.isFinite(Number(entry.before)) && Number.isFinite(Number(entry.after)));
+      const priorityRecommendation = evaluatedBasis ? rentalReductionByReference.length
+        ? "Se recomienda este trasiego para reducir los faltantes de renta del plan."
+        : "Se recomienda este trasiego para cubrir equipo pendiente del destino y concentrar la carga." : "";
       const availableRoutes = list(plan.candidates).filter(candidate => text(candidate.fromEventId) === text(route.fromEventId)
         && text(candidate.toEventId) === text(route.toEventId) && positive(candidate.maxQuantity ?? candidate.quantity) > 0);
       cards.push({ id: text(bundle.id) || `transfer-${text(route.fromEventId)}-${text(route.toEventId)}`, fromEventId: text(route.fromEventId), toEventId: text(route.toEventId),
@@ -303,9 +359,16 @@
         requiresDeliveryConfirmation: Boolean(route.requiresDeliveryConfirmation || bundle.requiresDeliveryConfirmation || comparison.requiresDeliveryConfirmation),
         phaseExplanation: deliveryPhase === "event" ? "Complemento posterior al montaje; estas cantidades deben llegar antes del inicio del evento y requieren confirmar la entrega parcial." : "",
         sourceCoverage: coverage === null || coverage === undefined ? null : Number(coverage),
-        percentageLabel: percentage === null ? "Coincidencia pendiente" : `${percentage}%`, status: value.status,
-        recommendation: value.status === "verify" ? "Recomendación por coincidencia; verificar traslado." : value.status === "confirmed" ? "Trasiego confirmado." : value.status === "selected" ? "Trasiego elegido para este plan."
-          : value.status === "alternative" ? "Alternativa del día consecutivo; puede elegirla para este origen." : "Se recomienda trasegar este equipo al siguiente evento.",
+        percentageLabel: percentage === null ? "Coincidencia pendiente" : percentageLabel(percentage, Number(coverage) > 0, Number(coverage) === 1), status: value.status,
+        recommendation: value.status === "verify" ? priorityRecommendation ? `${priorityRecommendation} Verifique el traslado antes de seleccionarlo.`
+          : priorityEvaluated ? "Alternativa pendiente de verificar; no está seleccionada." : "Recomendación por coincidencia; verificar traslado."
+          : value.status === "confirmed" ? "Trasiego confirmado." : value.status === "selected" ? "Trasiego elegido para este plan."
+          : value.status === "alternative" ? "Alternativa del día consecutivo; puede elegirla para este origen." : priorityRecommendation || "Se recomienda trasegar este equipo al siguiente evento.",
+        recommendationBasis: priorityEvaluated ? { version: recommendationPolicy.version, evaluated: Boolean(evaluatedBasis || bundleBasis?.evaluated === true), primary: Boolean(evaluatedBasis),
+          rank: bundleBasis?.rank ?? null, reason: text(bundleBasis?.reason),
+          requiresTimeVerification: Boolean(evaluatedBasis?.requiresTimeVerification ?? bundleBasis?.requiresTimeVerification), incrementalCoverage: evaluatedBasis?.incrementalCoverage ?? bundleBasis?.incrementalCoverage ?? null,
+          rentalReductionByReference } : null,
+        rentalReductionByReference,
         needsVerification: value.status === "verify" || Boolean(bundle.timing?.requiresTimeConfirmation),
         selected, recommended: includeAlternatives ? bestMatches.has(key) : value.status === "recommended",
         selectable: value.status !== "confirmed" && (availableRoutes.length > 0 || value.status === "verify"),
@@ -369,10 +432,10 @@
         const previous = requirements.get(key);
         requirements.set(key, { warehouseInventoryId: id, rowId, description: text(row.description) || id || "Referencia por identificar",
           itemType: row.itemType === "consumible" || row.consumable === true ? "consumible" : "equipo",
-          pendingIdentification: !id || row.pendingIdentification === true,
-          pendingClassification: row.pendingClassification === true,
-          preferredPurchase: row.preferredPurchase === true || row.procurementPreference === "purchase",
-          procurementChoice: text(row.procurementChoice), requiredQuantity: quantity + (previous?.requiredQuantity || 0) });
+          pendingIdentification: !id || row.pendingIdentification === true || previous?.pendingIdentification === true,
+          pendingClassification: row.pendingClassification === true || previous?.pendingClassification === true,
+          preferredPurchase: row.preferredPurchase === true || row.procurementPreference === "purchase" || previous?.preferredPurchase === true,
+          procurementChoice: text(row.procurementChoice || previous?.procurementChoice), requiredQuantity: quantity + (previous?.requiredQuantity || 0) });
       }
       if (demandRows !== null) {
         demandRows.forEach((row, index) => addRequirement({ ...row, quantity: row.eventQuantities?.[toEventId] }, `row-${index}`));
@@ -474,10 +537,12 @@
           fromDayLabel: sourceCard.fromDayLabel, toLabel: sourceCard.toLabel, toDayLabel: sourceCard.toDayLabel,
           fromDate: sourceCard.fromDate, toDate: sourceCard.toDate,
           deliveryNeededAt: text(supplied.deliveryNeededAt || sourceCard.deliveryNeededAt), items,
-          incrementalCoverage, incrementalPercentage, incrementalPercentageLabel: `${incrementalPercentage}%`,
+          incrementalCoverage, incrementalPercentage,
+          incrementalPercentageLabel: percentageLabel(incrementalPercentage, items.some(item => positive(item.quantity)), projected.isComplete && !actual.contributions.length),
           coveredPercentageBefore: actual.coveredPercentage, projectedCoveredPercentage: projected.coveredPercentage,
           projectedCoveredPercentageLabel: projected.coveredPercentageLabel,
           pendingPercentageAfter: projected.pendingPercentage, pendingPercentageAfterLabel: projected.pendingPercentageLabel,
+          projectedIsComplete: projected.isComplete, projectedHasRemainingEquipment: projected.hasRemainingEquipment,
           projectedDestinationCompletion: projected, validated: !conditional, inventoryValidated: true,
           requiresTimeVerification: conditional, applied: false, provisional: true });
       }
@@ -501,6 +566,7 @@
             validated: false, requiresInventoryValidation: true,
             projectedCoveredPercentage: hypothetical.coveredPercentage, projectedPendingPercentage: hypothetical.pendingPercentage,
             projectedCoveredPercentageLabel: hypothetical.coveredPercentageLabel, projectedPendingPercentageLabel: hypothetical.pendingPercentageLabel,
+            projectedIsComplete: hypothetical.isComplete, projectedHasRemainingEquipment: hypothetical.hasRemainingEquipment,
             selected: false, provisional: true }] : [];
         });
         actual.safeComplementRecommendation = complementsFor(card.toEventId, actual, requirements)[0] || null;
@@ -534,26 +600,17 @@
       // quantities covering this destination participate in this headline.
       const recommendedComplement = conditional && (!safe || conditional.incrementalCoverage > safe.incrementalCoverage + 1e-12) ? conditional : safe;
       const projected = recommendedComplement?.projectedDestinationCompletion || actual;
-      const hasRemainingEquipment = actual.items.some(item => positive(item.quantity));
-      const proposedComplete = actual.applicable && !projected.items.some(item => positive(item.quantity));
-      // Headline rounding must not turn a small physical remainder into a
-      // promise of complete coverage. Keep the legacy numeric percentages
-      // and every quantity intact; qualify only these headline labels.
-      const headlineLabels = completion => completion.applicable && completion.items.some(item => positive(item.quantity)) && completion.pendingPercentage === 0
-        ? { covered: ">99.9%", pending: "<0.1%", hasRoundedRemainder: true }
-        : { covered: completion.coveredPercentageLabel, pending: completion.pendingPercentageLabel, hasRoundedRemainder: false };
-      const currentLabels = headlineLabels(actual), proposedLabels = headlineLabels(projected);
+      const hasRemainingEquipment = actual.hasRemainingEquipment;
+      const proposedComplete = projected.isComplete;
       const status = !hasRemainingEquipment && actual.applicable ? "selected_complete"
         : recommendedComplement ? `${recommendedComplement.requiresTimeVerification ? "conditional" : "safe"}_proposal_${proposedComplete ? "complete" : "partial"}` : "needs_review";
       card.headerCompletion = { applicable: actual.applicable, affinityLabel: card.percentageLabel,
-        acceptedContributions: actual.contributions.map(origin => currentLabels.hasRoundedRemainder && origin.percentage === 100 ? { ...origin, percentageLabel: ">99.9%" } : origin),
-        currentCoveredPercentage: actual.coveredPercentage, currentCoveredPercentageLabel: currentLabels.covered,
-        currentPendingPercentage: actual.pendingPercentage, currentPendingPercentageLabel: currentLabels.pending,
-        recommendedComplement: recommendedComplement ? { ...recommendedComplement,
-          incrementalPercentageLabel: recommendedComplement.incrementalCoverage > 0 && recommendedComplement.incrementalPercentage === 0 ? "<0.1%" : recommendedComplement.incrementalPercentageLabel,
-          projectedCoveredPercentageLabel: proposedLabels.covered, pendingPercentageAfterLabel: proposedLabels.pending } : null,
-        proposedTotalPercentage: projected.coveredPercentage, proposedTotalPercentageLabel: proposedLabels.covered,
-        proposedPendingPercentage: projected.pendingPercentage, proposedPendingPercentageLabel: proposedLabels.pending,
+        acceptedContributions: actual.contributions,
+        currentCoveredPercentage: actual.coveredPercentage, currentCoveredPercentageLabel: actual.coveredPercentageLabel,
+        currentPendingPercentage: actual.pendingPercentage, currentPendingPercentageLabel: actual.pendingPercentageLabel,
+        recommendedComplement: recommendedComplement || null,
+        proposedTotalPercentage: projected.coveredPercentage, proposedTotalPercentageLabel: projected.coveredPercentageLabel,
+        proposedPendingPercentage: projected.pendingPercentage, proposedPendingPercentageLabel: projected.pendingPercentageLabel,
         status, requiresTimeVerification: Boolean(recommendedComplement?.requiresTimeVerification),
         requiresDeliveryConfirmation: Boolean(recommendedComplement?.requiresDeliveryConfirmation),
         hasRemainingEquipment, proposedComplete };

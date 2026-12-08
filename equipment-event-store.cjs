@@ -7,6 +7,8 @@ const equipmentIdentity = require("./equipment-identity.js");
 const routeBundles = require("./equipment-route-bundles.cjs");
 const equipmentLocation = require("./equipment-location.js");
 const routePolicy = require("./equipment-route-policy.cjs");
+const routeEstimateIndex = Symbol("normalized directed route estimates");
+const fixedCustodyScenario = Symbol("internal fixed-custody scenario");
 
 function invalid(message, statusCode = 400) { return Object.assign(new Error(message), { statusCode }); }
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -203,7 +205,9 @@ function normalizeEquipmentLogisticsOptions(raw = {}) {
 function logisticsRouteTiming(from, to, options) {
   const fromPlace = text(from.place); const toPlace = text(to.place);
   const samePlace = Boolean(fromPlace && toPlace && key(fromPlace) === key(toPlace));
-  const manual = options.routeEstimates.find((entry) => key(entry.fromPlace) === key(fromPlace) && key(entry.toPlace) === key(toPlace));
+  const manual = options[routeEstimateIndex] instanceof Map
+    ? options[routeEstimateIndex].get(`${key(fromPlace)}\u0000${key(toPlace)}`)
+    : options.routeEstimates.find((entry) => key(entry.fromPlace) === key(fromPlace) && key(entry.toPlace) === key(toPlace));
   const travelMinutes = manual ? manual.travelMinutes : samePlace ? 0 : options.travelMinutes ?? 60;
   const handlingMinutes = manual ? manual.handlingMinutes : options.handlingMinutes ?? 120;
   const ended = localTime(from.endAt);
@@ -359,6 +363,14 @@ function buildEquipmentLogisticsPlan(row, reservations, confirmedTransfers, opti
     const previous = nodes[from]; const next = nodes[to];
     if (previous.eventId === next.eventId) continue;
     if (previous.pendingLogistics || next.pendingLogistics || !Number.isFinite(previous.setup) || !Number.isFinite(next.setup)) continue;
+    const warehouse = !previous.awaitingPhysicalReturn && !previous.overdueDispatch && previous.returned <= next.setup;
+    if (options[fixedCustodyScenario]) {
+      // Fixed transfers are already enforced by declarations above. A custody
+      // validation needs all real warehouse continuations, but must not build
+      // speculative direct routes merely to check an accepted fixed scenario.
+      if (warehouse) candidates.push({ from, to, kind: "warehouse", route: null, quantityLimit: Infinity, wholeKitPriority: null, cost: 1 });
+      continue;
+    }
     const route = { ...logisticsRouteTiming(previous, next, options), ...(next.deliveryPhase === "event" ? {
       deliveryPhase: "event", deliveryNeededAt: next.startAt, requiresDeliveryConfirmation: false } : {}) };
     if (previous.place && next.place && Number.isFinite(previous.end) && previous.end <= next.setup) {
@@ -367,7 +379,6 @@ function buildEquipmentLogisticsPlan(row, reservations, confirmedTransfers, opti
         travelMinutes: route.travelMinutes, handlingMinutes: route.handlingMinutes, travelSource: route.travelSource,
         handlingSource: route.handlingSource, requiresTimeConfirmation: route.requiresTimeConfirmation, samePlace: route.samePlace });
     }
-    const warehouse = !previous.awaitingPhysicalReturn && !previous.overdueDispatch && previous.returned <= next.setup;
     const calendar = routePolicy.calendarPair({ ...previous, id: previous.eventId }, { ...next, id: next.eventId }, localTime);
     const direct = !row.external && !previous.awaitingPhysicalReturn && !previous.overdueDispatch && route.feasible && calendar.allowed;
     const outgoingFixed = fixed.filter(link => link.from === from).reduce((sum, link) => sum + link.quantity, 0);
@@ -738,6 +749,10 @@ function createEquipmentEventStore({ directory, now = Date.now } = {}) {
 
 function calculateEquipmentAvailability(events, inventory, options = {}) {
   options = normalizeEquipmentLogisticsOptions(options);
+  // This per-calculation index is built only after duplicate/quantity
+  // validation. It preserves directed routes, exact zeroes and normalization,
+  // while avoiding a full route-list scan for every reference/event pair.
+  options[routeEstimateIndex] = new Map(options.routeEstimates.map(estimate => [`${key(estimate.fromPlace)}\u0000${key(estimate.toPlace)}`, estimate]));
   const state = inventory?.state || inventory || {};
   const now = Number(options.now ?? Date.now());
   const from = options.from ? localTime(`${options.from}T00:00`) : -Infinity;
@@ -921,7 +936,7 @@ function calculateEquipmentAvailability(events, inventory, options = {}) {
   const profileRows = [...rows.values()].map(row => ({ ...row, reservations: globalReservations.get(row.id) || [], capacity: row.warehouseInventoryId ? Math.max(0, Math.min(stock.get(row.warehouseInventoryId).maximum, stock.get(row.warehouseInventoryId).available + stock.get(row.warehouseInventoryId).credited)) : 0, eventQuantities: (globalReservations.get(row.id) || []).reduce((values, reservation) => {
     values[reservation.eventId] = (values[reservation.eventId] || 0) + reservation.quantity; return values;
   }, {}) }));
-  options.kitPairProfiles = routeBundles.buildPairProfiles(activeEvents, profileRows);
+  options.kitPairProfiles = options[fixedCustodyScenario] ? new Map() : routeBundles.buildPairProfiles(activeEvents, profileRows);
   options.routePolicy = routePolicy.buildRoutePolicy(activeEvents, options.kitPairProfiles, options, {
     localTime, reservationStartAt: eventReservationStartAt, routeTiming: logisticsRouteTiming });
   for (const row of rows.values()) {
@@ -984,4 +999,9 @@ function calculateEquipmentAvailability(events, inventory, options = {}) {
       proposedRoutesRequireConfirmation: true }, inventorySavedAt: inventory?.savedAt || "", from: options.from || "", to: options.to || "" };
 }
 
-module.exports = { createEquipmentEventStore, calculateEquipmentAvailability, normalizeEquipmentLogisticsOptions, normalizeEvent, effectiveEquipmentProcurementChoice, resolveEquipmentPurchasedLine, localTime, eventReservationStartAt, logisticsRouteTiming, buildEquipmentRouteBundles: routeBundles.buildRouteBundles };
+function calculateEquipmentCustodyScenario(events, inventory, options = {}) {
+  // This symbol cannot be set by JSON clients. The ordinary availability API,
+  // its routes, source data and normal planning behavior remain unchanged.
+  return calculateEquipmentAvailability(events, inventory, { ...options, [fixedCustodyScenario]: true });
+}
+module.exports = { createEquipmentEventStore, calculateEquipmentAvailability, calculateEquipmentCustodyScenario, normalizeEquipmentLogisticsOptions, normalizeEvent, effectiveEquipmentProcurementChoice, resolveEquipmentPurchasedLine, localTime, eventReservationStartAt, logisticsRouteTiming, buildEquipmentRouteBundles: routeBundles.buildRouteBundles };

@@ -16,7 +16,7 @@ async function edit(h,from,to){await pair(h,from,to).querySelector('[data-draft-
 test('compara los seis eventos y muestra cada alternativa consecutiva con selección independiente',async()=>{
  const h=setup(),before=copy(h.events()),stock=copy(h.stock());await h.api.show();
  const cards=h.modal().querySelectorAll('[data-draft-recommendation]');assert.equal(cards.length,6);
- assert.match(h.get('[data-draft-totals]').textContent,/Tienes 6 eventos · 6 trasiegos disponibles · 3 seleccionados/);
+ assert.match(h.get('[data-draft-totals]').textContent,/Tienes 6 eventos · 6 opciones de trasiego · 3 seleccionados/);
  for(const [from,to] of [['A','C'],['A','D'],['C','E'],['C','G'],['D','F'],['D','G']])assert.ok(pair(h,from,to));
  assert.equal(pair(h,'A','E'),undefined);assert.equal(pair(h,'A','G'),undefined);
  assert.ok(cards.every(card=>card.querySelector('[data-draft-pair]')&&card.querySelector('[data-draft-edit-pair]')));

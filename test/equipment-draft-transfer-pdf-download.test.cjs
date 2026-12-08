@@ -59,9 +59,9 @@ test("cada tarjeta descarga sus PDF con el borrador global exacto, sin abrir vis
   const h = harness(); await h.planner.openTransfers();
   assert.match(h.get('[data-draft-download="transfer"]').textContent, /PDF de este trasiego/);
   assert.match(h.get('[data-draft-download="completion"]').textContent, /PDF de equipo pendiente/);
-  assert.match(h.get('[data-draft-download="used"]').textContent, /PDF de equipo que se usará/);
+  assert.equal(h.get('[data-draft-download="used"]'), null, 'el equipo que viaja ya está en el PDF de trasiego');
   assert.match(h.get('[data-draft-download="unused"]').textContent, /PDF de equipo no utilizado/);
-  for (const kind of ["transfer", "used", "unused", "completion"]) {
+  for (const kind of ["transfer", "unused", "completion"]) {
     const mode = ["used", "unused"].includes(kind) ? "transfer" : kind;
     await h.click(`[data-draft-download="${kind}"]`);
     const request = h.requests.at(-1), calculated = h.requests.at(-2);
@@ -75,7 +75,7 @@ test("cada tarjeta descarga sus PDF con el borrador global exacto, sin abrir vis
     assert.equal(request.body.selectedTransferIds.length, 2);
     assert.deepEqual(copy(h.api().selection().selectedTransferIds), []);
   }
-  assert.equal(new Set(h.downloads).size, 4);
+  assert.equal(new Set(h.downloads).size, 3);
   assert.ok(h.downloads.every(name => /\.pdf$/.test(name)));
   assert.deepEqual(h.viewers, []); assert.deepEqual(h.updates, []); h.unchanged();
   assert.match(h.get("[data-draft-status]").textContent, /No se aplicaron cambios/);
@@ -85,7 +85,7 @@ test("las recomendaciones sin tiempos confirmados se pueden exportar sin convert
   const events = fixtureEvents(); events.forEach((event, index) => { event.place = `Sede ${index}`; });
   const h = harness({ events, estimates: [] }); await h.planner.openTransfers();
   assert.equal(h.get("[data-draft-apply]").textContent, "Guardar y aplicar trasiego");
-  assert.match(h.get("[data-draft-routes]").textContent, /verificar traslado/);
+  assert.match(h.get("[data-draft-routes]").textContent, /verificar traslado/i);
   await h.click('[data-draft-download="transfer"]'); await h.click('[data-draft-download="completion"]');
   assert.ok(h.requests.filter(request => request.body.format === "pdf").every(request => request.body.selectedTransferIds.length === 0));
   assert.equal(h.downloads.length, 2); assert.deepEqual(h.updates, []); h.unchanged();

@@ -11,7 +11,7 @@ async function verify(h) { await h.click("[data-draft-apply]"); await h.click("[
 test("guardar y aplicar verifica la propuesta visible y sólo después de aceptar actualiza renta y encabezados", async () => {
   const h = unverified(), stock = copy(h.stock()); await h.api.show();
   assert.equal(h.get("[data-draft-apply]").textContent, "Guardar y aplicar trasiego");
-  assert.match(h.get("[data-draft-routes]").textContent, /verificar traslado/);
+  assert.match(h.get("[data-draft-routes]").textContent, /verificar traslado/i);
   assert.equal(h.calls.at(-1).body.selectedTransferIds.length, 0);
   await h.click("[data-draft-apply]");
   assert.ok(h.get("[data-draft-verify-accept]")); assert.equal(h.get('[data-draft-verify-travel="0"]').value, "60");
@@ -112,7 +112,7 @@ test("un plan mixto permite aplicar la ruta lista y luego agregar expresamente l
   const stock = h.stock(); stock.state.items.push({ id: "other-current", name: "Otro equipo sintético", itemType: "equipo", quantity: 3 }); h.setStock(stock);
   await h.api.show(); await h.apply(); assert.equal(h.api.selection().selectedTransferIds.length, 1);
   await h.api.show();
-  const pending = h.modal().querySelectorAll("[data-draft-recommendation]").find(card => /verificar traslado/.test(card.textContent));
+  const pending = h.modal().querySelectorAll("[data-draft-recommendation]").find(card => /verificar traslado/i.test(card.textContent));
   const action = pending.querySelector("[data-draft-review-recommendation]"); assert.ok(action);
   await action.emit("click"); assert.equal(h.modal().querySelectorAll("[data-draft-verify-travel]").length, 1);
   await h.click("[data-draft-verify-accept]");

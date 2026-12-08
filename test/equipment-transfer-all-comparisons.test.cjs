@@ -46,11 +46,13 @@ test("seis eventos comparan todos los pares del día siguiente, incluyendo monta
   assert.deepEqual(copy(plan), before); assert.deepEqual(input, original);
 });
 
-test("alternativas no elegidas conservan su saldo individual y nunca completan juntas el destino", () => {
+test("propuestas no elegidas conservan su saldo individual y nunca completan juntas el destino", () => {
   const plan = analyze(fixture()), cards = editor(plan).cards;
   const c = cards.find(card => key(card) === "C->E"), d = cards.find(card => key(card) === "D->E");
   assert.deepEqual(quantities(c.additionalItems), { c: 2 });
-  assert.deepEqual(quantities(d.additionalItems), { a: 1, b: 1 });
+  assert.deepEqual(quantities(d.usedItems), { c: 2 }, "el primario usa solo el saldo validado al combinar los trasiegos recomendados, no todo su máximo editable");
+  assert.deepEqual(quantities(d.additionalItems), { a: 2, b: 1 }, "la llegada todavía no elegida desde C no se acredita al evaluar esta propuesta por separado");
+  assert.equal(c.destinationCompletion.coveredPercentage, 0); assert.equal(d.destinationCompletion.coveredPercentage, 0);
   assert.ok(c.additionalIsProvisional && d.additionalIsProvisional && c.showAdditionalItems && d.showAdditionalItems);
   assert.equal(plan.selectedTransfers.length, 0);
 });
