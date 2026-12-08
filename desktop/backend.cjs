@@ -80,7 +80,8 @@ module.exports = { server, closeDatabase: () => db.close() };
 
 function transformBackend(relativePath, content, productId) {
   if (!BACKEND_FILES[productId]?.includes(relativePath)) throw new Error(`Archivo backend no permitido para ${productId}: ${relativePath}`);
-  let source = Buffer.isBuffer(content) ? content.toString('utf8') : String(content);
+  // Windows checkouts may use CRLF; all transformation markers use LF.
+  let source = (Buffer.isBuffer(content) ? content.toString('utf8') : String(content)).replace(/\r\n/g, '\n');
   if (relativePath === 'server.js') source = transformEquipo(source);
   if (relativePath === 'equipment-pdf-ocr.cjs') {
     source = '"use strict";\nmodule.exports = { readPage: require("../../runtime/ocr.cjs").readPage };\n';

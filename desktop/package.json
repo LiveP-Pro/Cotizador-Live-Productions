@@ -7,7 +7,7 @@
   "license": "UNLICENSED",
   "engines": { "node": ">=24.0.0" },
   "scripts": {
-    "test": "node --test *.test.cjs",
+    "test": "node --test --test-reporter=tap *.test.cjs",
     "stage": "node scripts/stage.cjs",
     "smoke": "node node_modules/electron/cli.js smoke.cjs",
     "smoke:main": "node node_modules/electron/cli.js main-smoke.cjs",

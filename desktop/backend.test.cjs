@@ -16,7 +16,15 @@ const PDF = Buffer.from('%PDF-1.4\n% synthetic bridge fixture\n%%EOF\n');
 
 async function fixture(t, product) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'live-offline-backend-test-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const stoppers = new Set();
+  // Windows cannot remove SQLite files while a child still owns them. Use one
+  // hook, including when a later assertion or startup fails, so order is fixed.
+  t.after(async () => {
+    const stopped = await Promise.allSettled([...stoppers].map(stop => stop()));
+    const failures = stopped.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (failures.length) throw new AggregateError(failures, 'Could not stop synthetic backends before cleanup');
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const data = path.join(root, 'data');
   await fs.mkdir(data);
   await fs.mkdir(path.join(root, 'runtime'));
@@ -39,7 +47,7 @@ async function fixture(t, product) {
       rates: { pricePerKm: 5, pricePerMinute: 1, minimumFare: 0, taxPercent: 12 },
       settings: { companyName: 'Synthetic Test Company', currency: 'GTQ', quotePrefix: 'SYN' } }));
   }
-  return { root, data, token, product };
+  return { root, data, token, product, stoppers };
 }
 
 async function launch(t, f, options = {}) {
@@ -58,16 +66,21 @@ async function launch(t, f, options = {}) {
     const result = options.print ? options.print(message) : { data: PDF };
     if (result && child.connected) child.send({ type: 'print-pdf-result', id: message.id, ...result });
   });
-  let stopped = false;
-  const stop = async () => {
-    if (stopped || child.exitCode !== null || child.signalCode !== null) return;
-    stopped = true;
-    const exited = once(child, 'exit');
-    if (child.connected) child.disconnect(); else child.kill();
-    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
-    await exited; clearTimeout(timer);
-  };
-  t.after(stop);
+  let stopping;
+  const stop = () => stopping ||= (async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'close');
+    const forced = setTimeout(() => child.kill('SIGKILL'), 5000);
+    let timeout;
+    try {
+      if (child.connected) child.send({ type: 'shutdown' }, error => { if (error) child.kill(); });
+      else child.kill();
+      await Promise.race([exited, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('Synthetic backend did not close within ten seconds')), 10000);
+      })]);
+    } finally { clearTimeout(forced); clearTimeout(timeout); }
+  })();
+  f.stoppers.add(stop);
   const startup = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Backend startup timeout: ' + stderr)), 15000);
     const onExit = code => { clearTimeout(timer); reject(new Error(`Backend exited ${code}: ${stderr}`)); };
@@ -120,6 +133,31 @@ test('backend build allows code only, removes seeds and leaves original web sour
   assert.doesNotMatch(db, /hashPassword\("Luxury2026!"\)|Piloto de demostración|plate: "SPRINTER-/);
   assert.throws(() => transformBackend('server.js', 'changed-unexpectedly', 'equipo'), /adaptar/);
   assert.throws(() => transformBackend('usuarios-live.json', '{}', 'equipo'), /no permitido/);
+});
+
+test('every packaged backend has identical output for LF and Windows CRLF checkouts', async () => {
+  for (const [product, files] of Object.entries(BACKEND_FILES)) {
+    for (const file of files) {
+      const lf = (await fs.readFile(path.join(source, file), 'utf8')).replace(/\r\n/g, '\n');
+      const crlf = lf.replace(/\n/g, '\r\n');
+      assert.deepEqual(transformBackend(file, Buffer.from(crlf), product), transformBackend(file, lf, product), `${product}: ${file}`);
+    }
+  }
+});
+
+test('fixture cleanup closes a live SQLite backend before removing its directory', async t => {
+  let cleanup;
+  const fixtureContext = { after(callback) { assert.equal(cleanup, undefined); cleanup = callback; } };
+  t.after(async () => { if (cleanup) await cleanup(); });
+  const f = await fixture(fixtureContext, 'equipo');
+  const running = await launch(fixtureContext, f);
+  assert.equal(running.startup.type, 'ready', running.startup.error);
+  assert.equal((await running.api('/api/inventario-bodega')).status, 200);
+  assert.equal(running.child.exitCode, null);
+  await cleanup();
+  assert.equal(running.child.exitCode, 0);
+  assert.deepEqual(running.messages.filter(message => message.type === 'closed'), [{ type: 'closed', clean: true }]);
+  await assert.rejects(fs.access(f.root), { code: 'ENOENT' });
 });
 
 test('local API boundary rejects private, cross-product and encoded traversal routes', () => {
