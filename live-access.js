@@ -26,6 +26,7 @@
   function routePermissions(method, rawPath) {
     const pathname = String(rawPath || "").split("?")[0];
     const read = method === "GET" || method === "HEAD";
+    if (pathname === "/api/cuadros-equipo/exportar-aplicacion") return method === "GET" ? [["equipment.read", "warehouse.read"]] : null;
     if (pathname === "/api/inventario-bodega") return read
       ? any(...WAREHOUSE_READ, ...EQUIPMENT_READ)
       : any("warehouse.inventory", "warehouse.movements", "warehouse.movements.manage");

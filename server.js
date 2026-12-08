@@ -21,6 +21,7 @@ const { parseEventFile } = require("./equipment-event-import.cjs");
 const LiveAccess = require("./live-access.js");
 const { createLiveUserStore, isDeveloperIdentity } = require("./live-users.cjs");
 const { projectWarehousePayload, mergeWarehousePrivateFields } = require("./live-warehouse-access.cjs");
+const { createEquipmentDesktopExport, canExportEquipmentApplication } = require("./desktop-export.cjs");
 
 const rootDir = __dirname;
 const port = Number.parseInt(process.env.PORT || "8787", 10);
@@ -4333,6 +4334,26 @@ async function handleRequest(request, response) {
       if (!requireAuth(request, response)) return;
       const payload = await readJsonBody(request);
       await enqueueSave(() => saveQuoteBatch(payload, response));
+      return;
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/cuadros-equipo/exportar-aplicacion") {
+      if (!requireAuth(request, response)) return;
+      if (!canExportEquipmentApplication(authenticatedPrincipal(request))) {
+        errorResponse(response, 403, "Solo administración con acceso a Equipo y Contabilidad puede exportar los datos de la aplicación.");
+        return;
+      }
+      await enqueueSave(() => {
+        const exported = createEquipmentDesktopExport({ dataDir, equipmentPdfDir, catalog: currentEquipmentBaseCatalog() });
+        response.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="equipo-${exported.exportedAt.slice(0, 10)}.liveequipo"`,
+          "Content-Length": Buffer.byteLength(exported.body),
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff"
+        });
+        response.end(exported.body);
+      });
       return;
     }
 
