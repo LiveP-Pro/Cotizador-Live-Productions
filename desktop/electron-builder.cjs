@@ -19,9 +19,10 @@ module.exports = function configuration(productId, { arch = process.arch, platfo
     electronVersion: require('./package.json').devDependencies.electron,
     directories: { app: stage, output: path.join(__dirname, 'dist', productId, `${platform}-${arch}`), buildResources: path.join(stage, 'build') },
     asar: true,
+    asarUnpack: ['runtime/backend-entry.cjs', 'runtime/ocr.cjs', 'resources/backend/**/*', ...(productId === 'equipo' ? ['node_modules/**/*'] : [])],
     npmRebuild: false,
     nodeGypRebuild: false,
-    files: ['package.json', 'product.json', 'assets-manifest.json', 'runtime/*.cjs', 'resources/ui/**/*'],
+    files: ['package.json', 'product.json', 'assets-manifest.json', 'runtime/*.cjs', 'resources/ui/**/*', 'resources/backend/**/*', ...(productId === 'equipo' ? ['node_modules/**/*'] : ['!node_modules/**/*']), '!**/.env', '!**/.env.*', '!**/*.sqlite', '!**/*.sqlite-*', '!**/*.db', '!**/inventory-initial-state.json'],
     artifactName: `${productId}-\${version}-\${os}-\${arch}.\${ext}`,
     publish: null,
     mac: {

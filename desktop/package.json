@@ -3,13 +3,14 @@
   "version": "1.0.0",
   "sourceCommit": "72f26858adf13dab30faa7ac26cf4bb1bd669d74",
   "private": true,
-  "description": "Aplicaciones de escritorio conectadas de Live Productions y Luxury Travel",
+  "description": "Aplicaciones de escritorio offline de Live Productions y Luxury Travel",
   "license": "UNLICENSED",
   "engines": { "node": ">=24.0.0" },
   "scripts": {
     "test": "node --test *.test.cjs",
     "stage": "node scripts/stage.cjs",
     "smoke": "node node_modules/electron/cli.js smoke.cjs",
+    "smoke:main": "node node_modules/electron/cli.js main-smoke.cjs",
     "build": "node scripts/build.cjs",
     "start:equipo": "node scripts/build.cjs --product equipo --run",
     "start:luxury": "node scripts/build.cjs --product luxury --run"
@@ -18,5 +19,17 @@
     "electron": "45.6.1",
     "electron-builder": "26.18.0",
     "pngjs": "7.0.0"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "1.0.10",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@tesseract.js-data/spa": "1.0.0",
+    "exceljs": "4.4.0",
+    "pdfjs-dist": "6.4.299",
+    "tesseract.js": "7.0.0",
+    "unzipper": "0.12.5"
+  },
+  "overrides": {
+    "exceljs": { "uuid": "11.1.1" }
   }
 }

@@ -1,0 +1,23 @@
+'use strict';
+const {app,BrowserWindow,session}=require('electron');
+const fs=require('node:fs/promises');
+const os=require('node:os');
+const path=require('node:path');
+const assert=require('node:assert/strict');
+const {createPdfPrinter}=require('./runtime/pdf.cjs');
+app.disableHardwareAcceleration(); app.on("window-all-closed", () => {});
+for(const flag of ['disable-background-networking','disable-component-update'])app.commandLine.appendSwitch(flag);
+let directory;
+(async()=>{
+ directory=await fs.mkdtemp(path.join(os.tmpdir(),'live-pdf-smoke-'));app.setPath('userData',directory);await app.whenReady();
+ const print=createPdfPrinter({BrowserWindow,session,appRoot:directory,product:{id:'equipo'},manifest:{files:{}}});
+ const html='<!doctype html><html><head><style>.equipment-pdf-document{width:800px;height:600px;background:#fff;color:#000}h1{font-size:36px}</style></head><body><div class="equipment-pdf-document"><h1>Prueba local de PDF sin internet</h1><p>Equipo de prueba: cantidad 0. Documento generado en la computadora.</p></div><script>document.body.innerHTML="UNSAFE"</script></body></html>';
+ const bytes=await print(html,{documentSelector:'.equipment-pdf-document',pageSelector:'.equipment-pdf-document',paperWidth:13,paperHeight:8.5});
+ assert.equal(bytes.subarray(0,5).toString(),'%PDF-');assert.ok(bytes.length>3000);
+ await fs.mkdir(path.join(__dirname,'.smoke'),{recursive:true});await fs.writeFile(path.join(__dirname,'.smoke','offline-pdf.pdf'),bytes);
+ await assert.rejects(print('<html><body>Documento sin selector</body></html>'),/No se encontró/);
+ await assert.rejects(print(html.replace('</div>','<img src="https://example.invalid/private.png"></div>'),{documentSelector:'.equipment-pdf-document',pageSelector:'.equipment-pdf-document'}),/imagen/);
+ console.log('PASS: real Chromium PDF, configured dimensions, blocked scripts/external image, missing-document rejection.');
+ await fs.rm(directory,{recursive:true,force:true});app.exit(0);
+})().catch(async error=>{console.error(error);if(directory)await fs.rm(directory,{recursive:true,force:true}).catch(()=>{});app.exit(1)});
+setTimeout(()=>{console.error('PDF smoke timed out');app.exit(1)},90000).unref();

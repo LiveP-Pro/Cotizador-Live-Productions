@@ -26,6 +26,7 @@ async function run(args = process.argv.slice(2)) {
   if (!productId) throw new Error('Indique --product equipo o --product luxury.');
   const platform = argument(args, 'platform', process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : '');
   const arch = argument(args, 'arch', process.arch);
+  if (arch !== process.arch) throw new Error('Compile cada arquitectura en su runner nativo; las dependencias offline incluyen módulos nativos.');
   const staged = await stageProduct(productId, { sourceCommit: argument(args, 'source-commit') });
   if (args.includes('--stage-only')) return staged;
   if (args.includes('--run')) {

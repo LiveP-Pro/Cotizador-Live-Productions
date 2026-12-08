@@ -3,3 +3,6 @@ node_modules/
 .smoke/
 dist/
 *.log
+*.liveequipo
+*.liveluxury
+private-data/

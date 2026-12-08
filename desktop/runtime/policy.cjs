@@ -1,6 +1,6 @@
 'use strict';
 
-const ORIGIN = 'https://liveproductionsgt.com';
+const ORIGIN = 'http://localhost';
 const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 function productId(product) { return typeof product === 'string' ? product : product?.id; }
 function allowedApiPath(product, pathname) {
@@ -34,10 +34,7 @@ function safeFileName(value) {
   }
   return value;
 }
-function safeExternalUrl(value) {
-  try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password && url.origin !== ORIGIN; }
-  catch { return false; }
-}
+function safeExternalUrl() { return false; }
 function isAppPage(value, product) {
   try {
     const url = new URL(value);

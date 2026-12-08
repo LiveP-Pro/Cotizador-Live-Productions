@@ -55,20 +55,25 @@ jobs:
         run: node -e "if(process.env.GITHUB_REF_NAME!=='desktop-v'+require('./package.json').version)throw new Error('La etiqueta no coincide con package.json')"
       - name: Pruebas de escritorio
         run: npm test
-      - name: Preparar interfaz incluida
+      - name: Preparar aplicación y servidor offline
         run: npm run stage -- --product ${{ matrix.product }}
       - name: Instalar runtime para prueba visual
         run: node node_modules/electron/install.js
-      - name: Comprobar inicio de sesión con servidor sintético
+      - name: Comprobar aplicación offline con datos sintéticos
         timeout-minutes: 3
         run: npm run smoke -- --product ${{ matrix.product }} --stage-dir .stage/${{ matrix.product }}
+      - name: Comprobar motor local y PDF en la aplicación completa
+        timeout-minutes: 4
+        run: npm run smoke:main -- --product ${{ matrix.product }} --stage-dir .stage/${{ matrix.product }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-${{ matrix.product }}-${{ matrix.target.platform }}-${{ matrix.target.arch }}
           if-no-files-found: ignore
           retention-days: 7
-          path: desktop/.smoke/*.png
+          path: |
+            desktop/.smoke/*.png
+            desktop/.smoke/*-report.json
       - name: Construir instaladores completos
         run: npm run build -- --product ${{ matrix.product }} --platform ${{ matrix.target.platform }} --arch ${{ matrix.target.arch }}
       - uses: actions/upload-artifact@v4
@@ -106,13 +111,14 @@ jobs:
           set -euo pipefail
           cd installers
           for checksums in *-SHA256SUMS.txt; do sha256sum --check "$checksums"; done
-          RELEASE_VERSION="$(node -e "const fs=require('fs');const files=fs.readdirSync('.').filter(f=>f.endsWith('-build-info.json'));if(files.length!==6)throw Error('Se requieren seis variantes');const builds=files.map(f=>JSON.parse(fs.readFileSync(f)));if(builds.some(b=>b.version!==builds[0].version||b.sourceCommit!==process.env.GITHUB_SHA))throw Error('Versiones o SHA inconsistentes');process.stdout.write(builds[0].version)")"
+          RELEASE_VERSION="$(node -e "const fs=require('fs');const files=fs.readdirSync('.').filter(f=>f.endsWith('-build-info.json'));if(files.length!==6)throw Error('Se requieren seis variantes');const builds=files.map(f=>JSON.parse(fs.readFileSync(f)));if(builds.some(b=>b.mode!=='offline'||b.version!==builds[0].version||b.sourceCommit!==process.env.GITHUB_SHA))throw Error('Modo offline, versiones o SHA inconsistentes');process.stdout.write(builds[0].version)")"
           RELEASE_TAG="desktop-v${RELEASE_VERSION}"
           if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$RELEASE_TAG" ]]; then
             echo 'La etiqueta no coincide con los instaladores.' >&2
             exit 1
           fi
-          if gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha > existing-sha.txt 2> tag-error.txt; then
+          if gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" > existing-ref.json 2> tag-error.txt; then
+            gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha > existing-sha.txt
             EXISTING_SHA="$(cat existing-sha.txt)"
           elif grep -q '(HTTP 404)' tag-error.txt; then
             EXISTING_SHA=''
@@ -135,11 +141,11 @@ jobs:
             exit 0
           fi
           cat > release-notes.md <<'NOTES'
-          Dos aplicaciones instalables con su interfaz incluida: Live Productions Equipo (Requerimiento y Contabilidad de Equipo) y Luxury Travel.
+          Dos aplicaciones instalables offline: Equipo Live Productions (Requerimiento y Contabilidad de Equipo) y Luxury Travel. Incluyen interfaz, servidor local y runtime.
 
-          Requieren conexión a internet y las cuentas existentes de liveproductionsgt.com. Los datos y permisos permanecen en el servidor.
+          Funcionan sin internet y abren directamente, sin usuarios ni contraseñas, después de importar la copia privada de datos. Los instaladores públicos no incluyen bases, inventarios privados, cuentas ni secretos de producción. La copia actual se entrega por separado; cada computadora conserva sus propios cambios y no los sincroniza con la web.
 
-          Mac: elegir arm64 (Apple Silicon) o x64 (Intel); abrir el DMG y mover la aplicación a Aplicaciones. Windows: ejecutar el instalador completo EXE x64. No se necesita instalar Node.js.
+          Mac: elegir arm64 (Apple Silicon) o x64 (Intel); abrir el DMG y mover la aplicación a Aplicaciones. Windows: ejecutar el instalador completo EXE x64. No se necesita instalar Node.js, Chrome ni Tesseract. El OCR de Equipo incluye sus modelos español e inglés.
 
           Esta entrega no está notarizada por Apple ni firmada con un certificado comercial de Windows. macOS utiliza firma ad-hoc. Los sistemas pueden mostrar advertencias de confianza.
 

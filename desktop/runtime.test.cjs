@@ -108,8 +108,8 @@ test('privileged app page identity excludes product APIs and external pages', ()
   assert.equal(isAppPage('https://fake:fake@liveproductionsgt.com/', EQUIPO), false);
 });
 
-test('external links permit HTTPS but never custom executable or local schemes', () => {
-  assert.equal(safeExternalUrl('https://wa.me/000000000'), true);
+test('offline applications never delegate URLs to an external browser', () => {
+  assert.equal(safeExternalUrl('https://wa.me/000000000'), false);
   for (const url of [`${ORIGIN}/api/login`, 'file:///tmp/test', 'javascript:alert(1)',
     'data:text/html,fake', 'http://external.invalid/', 'mailto:test@example.invalid',
     'https://fake:fake@external.invalid/', 'invalid']) assert.equal(safeExternalUrl(url), false, url);
@@ -121,7 +121,7 @@ test('packaged HTML and HEAD are served locally with restrictive response header
   await fs.writeFile(path.join(root, 'resources/ui/index.html'), '<!doctype html><p>Synthetic</p>');
   let remoteCalls = 0;
   const handler = createHandler({ appRoot: root, product: EQUIPO, manifest: MANIFEST,
-    fetchRemote: async () => { remoteCalls++; throw new Error('must not fetch'); } });
+    fetchBackend: async () => { remoteCalls++; throw new Error('must not fetch'); } });
   const response = await handler(new Request(ORIGIN + '/'));
   assert.equal(response.status, 200);
   assert.match(await response.text(), /Synthetic/);
@@ -139,7 +139,7 @@ test('missing bundled assets fail locally instead of executing a remote frontend
   const root = await temporary(t);
   let remoteCalls = 0;
   const handler = createHandler({ appRoot: root, product: EQUIPO, manifest: MANIFEST,
-    fetchRemote: async () => { remoteCalls++; return new Response('remote javascript'); } });
+    fetchBackend: async () => { remoteCalls++; return new Response('remote javascript'); } });
   assert.equal((await handler(new Request(ORIGIN + '/app.js'))).status, 500);
   assert.equal((await handler(new Request(ORIGIN + '/unlisted.js'))).status, 403);
   assert.equal(remoteCalls, 0);
@@ -152,7 +152,7 @@ test('remote POST retains body and synthetic cookie; proxy bypasses itself and r
   });
   let calls = 0;
   const handler = createHandler({ appRoot: '/unused', product: EQUIPO, manifest: MANIFEST,
-    fetchRemote: async (received, options) => {
+    fetchBackend: async (received, options) => {
       calls++;
       assert.equal(received, request);
       assert.equal(received.method, 'POST');
@@ -173,12 +173,12 @@ test('remote POST retains body and synthetic cookie; proxy bypasses itself and r
 test('remote authorization failures and PDF download metadata are not converted into success', async () => {
   for (const status of [401, 403, 409, 500]) {
     const handler = createHandler({ appRoot: '/unused', product: EQUIPO, manifest: MANIFEST,
-      fetchRemote: async () => new Response('{"error":"synthetic"}', { status }) });
+      fetchBackend: async () => new Response('{"error":"synthetic"}', { status }) });
     assert.equal((await handler(new Request(ORIGIN + '/api/cuadros-equipo'))).status, status);
   }
   const bytes = pdf('remote');
   const handler = createHandler({ appRoot: '/unused', product: EQUIPO, manifest: MANIFEST,
-    fetchRemote: async () => new Response(bytes, { headers: {
+    fetchBackend: async () => new Response(bytes, { headers: {
       'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="Informe.pdf"',
     } }) });
   const response = await handler(new Request(ORIGIN + '/cuadros-equipo/Informe.pdf'));
@@ -190,21 +190,21 @@ test('remote authorization failures and PDF download metadata are not converted 
 test('foreign redirects are stopped and network failure becomes an explicit disconnected response', async () => {
   for (const destination of ['https://evil.invalid/login', '//evil.invalid/login', 'file:///tmp/test']) {
     const handler = createHandler({ appRoot: '/unused', product: EQUIPO, manifest: MANIFEST,
-      fetchRemote: async () => new Response(null, { status: 302, headers: { Location: destination } }) });
+      fetchBackend: async () => new Response(null, { status: 302, headers: { Location: destination } }) });
     assert.equal((await handler(new Request(ORIGIN + '/api/sesion'))).status, 502, destination);
   }
   const offline = createHandler({ appRoot: '/unused', product: EQUIPO, manifest: MANIFEST,
-    fetchRemote: async () => { throw new Error('synthetic network outage'); } });
+    fetchBackend: async () => { throw new Error('synthetic network outage'); } });
   const response = await offline(new Request(ORIGIN + '/api/sesion'));
   assert.equal(response.status, 503);
-  assert.match((await response.json()).error, /conexión/);
+  assert.match((await response.json()).error, /almacenamiento local/);
 });
 
 test('denied requests never invoke filesystem reads or network', async () => {
   let reads = 0, requests = 0;
   const handler = createHandler({ appRoot: '/unused', product: EQUIPO, manifest: MANIFEST,
     readFile: async () => { reads++; return Buffer.from('private'); },
-    fetchRemote: async () => { requests++; return new Response('private'); } });
+    fetchBackend: async () => { requests++; return new Response('private'); } });
   for (const url of ['https://evil.invalid/', ORIGIN + '/server.js', ORIGIN + '/__live/backup']) {
     assert.equal((await handler(new Request(url))).status, 403);
   }
@@ -416,7 +416,7 @@ async function mainHarness(t) {
     openResult: { canceled: false, filePaths: [directory] }, overwriteResponse: 0 };
   const app = new EventEmitter();
   Object.assign(app, {
-    getAppPath: () => virtualAppRoot,
+    getAppPath: () => virtualAppRoot, commandLine: {appendSwitch() {}},
     getPath: () => directory,
     setPath: (name, value) => { state.dataPath = [name, value]; },
     setName: () => {}, setAppUserModelId: () => {}, setAboutPanelOptions: () => {},
@@ -429,7 +429,7 @@ async function mainHarness(t) {
     setPermissionCheckHandler: callback => { state.permissionCheck = callback; },
     clearStorageData: async options => { state.clearedStorage = options; },
     protocol: { handle: (scheme, handler) => { state.protocol = { scheme, handler }; } },
-    webRequest: { onBeforeRequest: (filter, handler) => { state.requestFilter = { filter, handler }; } },
+    webRequest: { onBeforeSendHeaders: handler => { state.headerFilter = handler; }, onBeforeRequest: (filter, handler) => { state.requestFilter = { filter, handler }; } },
     fetch: async () => new Response('{"synthetic":true}'),
   });
   class FakeWindow extends EventEmitter {
@@ -467,17 +467,27 @@ async function mainHarness(t) {
     ipcMain: { handle: (channel, handler) => state.ipc.set(channel, handler) },
     shell: { openExternal: async url => { state.external.push(url); } },
   };
-  const product = { ...EQUIPO, version: '0.0.0-test', sourceCommit: 'synthetic', startPath: '/index.html#requerimiento-equipo' };
+  const product = { ...EQUIPO, mode: 'offline', version: '0.0.0-test', sourceCommit: 'synthetic', startPath: '/index.html#requerimiento-equipo' };
   const context = vm.createContext({
     require: name => {
       if (name === 'electron') return electron;
+      if (name === './pdf.cjs') return {createPdfPrinter: () => async () => pdf('native')};
+      if (name === './data.cjs') return {...require('./runtime/data.cjs'), inspectData: async () => true};
+      if (name === 'node:child_process') return {fork: (_entry, _args, options) => {
+        state.childOptions = options;
+        const child = new EventEmitter(); child.connected = true;
+        child.send = () => {}; child.kill = () => child.emit('exit',0);
+        child.disconnect = () => { child.connected = false; child.emit('exit',0); };
+        queueMicrotask(() => child.emit('message', {type:'ready',port:31415}));
+        return child;
+      }};
       if (name === path.join(virtualAppRoot, 'product.json')) return product;
       if (name === path.join(virtualAppRoot, 'assets-manifest.json')) return MANIFEST;
       if (name.startsWith('./')) return require(path.join(__dirname, 'runtime', name));
       return require(name);
     },
-    process: { platform: process.platform }, __dirname: path.join(__dirname, 'runtime'),
-    URL, console, Buffer, setTimeout, clearTimeout,
+    process: { platform: process.platform, env: {}, execPath: process.execPath }, __dirname: path.join(__dirname, 'runtime'),
+    URL, Headers, Request, console, Buffer, setTimeout, clearTimeout,
   });
   vm.runInContext(await fs.readFile(path.join(__dirname, 'runtime/main.cjs'), 'utf8'), context, { filename: 'main.cjs' });
   await new Promise(resolve => setImmediate(resolve));
@@ -503,8 +513,8 @@ test('main uses persistent isolated sandbox, blocks permissions and clears only 
   let permission;
   state.permissionRequest(win.webContents, 'media', value => { permission = value; });
   assert.equal(permission, false);
-  assert.equal(state.protocol.scheme, 'https');
-  assert.match(win.loadedUrl, /^https:\/\/liveproductionsgt\.com\/index\.html#requerimiento-equipo$/);
+  assert.equal(state.protocol.scheme, 'http');
+  assert.match(win.loadedUrl, /^http:\/\/localhost\/index\.html#requerimiento-equipo$/);
   assert.deepEqual([...state.ipc.keys()], ['live:save-files']);
 });
 
@@ -560,7 +570,7 @@ test('main serializes native dialogs and releases its guard after cancel or file
   assert.deepEqual(await readPair(directory), pair('final').map(file => file.bytes.toString()));
 });
 
-test('main blocks local and API navigation, delegates external HTTPS, and disables embedded webviews', async t => {
+test('main blocks local and API navigation, rejects external HTTPS, and disables embedded webviews', async t => {
   const { state, win } = await mainHarness(t);
   for (const destination of ['file:///tmp/private', 'http://external.invalid', ORIGIN + '/api/login']) {
     const event = { prevented: false, preventDefault() { this.prevented = true; } };
@@ -574,7 +584,7 @@ test('main blocks local and API navigation, delegates external HTTPS, and disabl
   const outbound = { prevented: false, preventDefault() { this.prevented = true; } };
   win.webContents.emit('will-navigate', outbound, 'https://wa.me/000000000');
   assert.equal(outbound.prevented, true);
-  assert.deepEqual(state.external, ['https://wa.me/000000000']);
+  assert.deepEqual(state.external, []);
   const webview = { prevented: false, preventDefault() { this.prevented = true; } };
   win.webContents.emit('will-attach-webview', webview);
   assert.equal(webview.prevented, true);
