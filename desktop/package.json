@@ -1,0 +1,22 @@
+{
+  "name": "live-productions-desktop",
+  "version": "1.0.0",
+  "sourceCommit": "72f26858adf13dab30faa7ac26cf4bb1bd669d74",
+  "private": true,
+  "description": "Aplicaciones de escritorio conectadas de Live Productions y Luxury Travel",
+  "license": "UNLICENSED",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "test": "node --test *.test.cjs",
+    "stage": "node scripts/stage.cjs",
+    "smoke": "node node_modules/electron/cli.js smoke.cjs",
+    "build": "node scripts/build.cjs",
+    "start:equipo": "node scripts/build.cjs --product equipo --run",
+    "start:luxury": "node scripts/build.cjs --product luxury --run"
+  },
+  "devDependencies": {
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "pngjs": "7.0.0"
+  }
+}

@@ -1,0 +1,149 @@
+name: Aplicaciones de escritorio
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop-apps.yml'
+    tags:
+      - 'desktop-v*'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop-apps.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: ${{ matrix.product }} / ${{ matrix.target.platform }} / ${{ matrix.target.arch }}
+    runs-on: ${{ matrix.target.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        product: [equipo, luxury]
+        target:
+          - { runner: macos-15-intel, platform: mac, arch: x64 }
+          - { runner: macos-15, platform: mac, arch: arm64 }
+          - { runner: windows-latest, platform: win, arch: x64 }
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      DESKTOP_SOURCE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Instalar herramientas fijadas
+        run: npm ci --no-audit --no-fund
+      - name: Verificar versión de etiqueta
+        if: startsWith(github.ref, 'refs/tags/')
+        run: node -e "if(process.env.GITHUB_REF_NAME!=='desktop-v'+require('./package.json').version)throw new Error('La etiqueta no coincide con package.json')"
+      - name: Pruebas de escritorio
+        run: npm test
+      - name: Preparar interfaz incluida
+        run: npm run stage -- --product ${{ matrix.product }}
+      - name: Instalar runtime para prueba visual
+        run: node node_modules/electron/install.js
+      - name: Comprobar inicio de sesión con servidor sintético
+        timeout-minutes: 3
+        run: npm run smoke -- --product ${{ matrix.product }} --stage-dir .stage/${{ matrix.product }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.product }}-${{ matrix.target.platform }}-${{ matrix.target.arch }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: desktop/.smoke/*.png
+      - name: Construir instaladores completos
+        run: npm run build -- --product ${{ matrix.product }} --platform ${{ matrix.target.platform }} --arch ${{ matrix.target.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.product }}-${{ matrix.target.platform }}-${{ matrix.target.arch }}
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          path: |
+            desktop/dist/${{ matrix.product }}/${{ matrix.target.platform }}-${{ matrix.target.arch }}/*.dmg
+            desktop/dist/${{ matrix.product }}/${{ matrix.target.platform }}-${{ matrix.target.arch }}/*.zip
+            desktop/dist/${{ matrix.product }}/${{ matrix.target.platform }}-${{ matrix.target.arch }}/*.exe
+            desktop/dist/${{ matrix.product }}/${{ matrix.target.platform }}-${{ matrix.target.arch }}/*-SHA256SUMS.txt
+            desktop/dist/${{ matrix.product }}/${{ matrix.target.platform }}-${{ matrix.target.arch }}/*-build-info.json
+
+  publish:
+    name: Publicar release de escritorio
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/desktop-v'))
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: installers
+      - name: Verificar y publicar instaladores
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd installers
+          for checksums in *-SHA256SUMS.txt; do sha256sum --check "$checksums"; done
+          RELEASE_VERSION="$(node -e "const fs=require('fs');const files=fs.readdirSync('.').filter(f=>f.endsWith('-build-info.json'));if(files.length!==6)throw Error('Se requieren seis variantes');const builds=files.map(f=>JSON.parse(fs.readFileSync(f)));if(builds.some(b=>b.version!==builds[0].version||b.sourceCommit!==process.env.GITHUB_SHA))throw Error('Versiones o SHA inconsistentes');process.stdout.write(builds[0].version)")"
+          RELEASE_TAG="desktop-v${RELEASE_VERSION}"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$RELEASE_TAG" ]]; then
+            echo 'La etiqueta no coincide con los instaladores.' >&2
+            exit 1
+          fi
+          if gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha > existing-sha.txt 2> tag-error.txt; then
+            EXISTING_SHA="$(cat existing-sha.txt)"
+          elif grep -q '(HTTP 404)' tag-error.txt; then
+            EXISTING_SHA=''
+          else
+            cat tag-error.txt >&2
+            exit 1
+          fi
+          if [[ -n "$EXISTING_SHA" && "$EXISTING_SHA" != "$GITHUB_SHA" ]]; then
+            echo 'La versión ya está asignada a otro commit. Actualice la versión; no se sobrescribirá la release.' >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if [[ -z "$EXISTING_SHA" ]]; then
+              echo 'Existe una release sin una etiqueta verificable; revise su destino antes de publicar.' >&2
+              exit 1
+            fi
+            gh release view "$RELEASE_TAG" --json assets --jq '[.assets[].name]' > existing-assets.json
+            node -e "const fs=require('fs');const existing=new Set(JSON.parse(fs.readFileSync('existing-assets.json')));const expected=fs.readdirSync('.').filter(f=>/\\.(dmg|zip|exe)$/.test(f)||/-(SHA256SUMS\\.txt|build-info\\.json)$/.test(f));const missing=expected.filter(f=>!existing.has(f));if(missing.length)throw Error('Release incompleta; no se sobrescribe automáticamente: '+missing.join(', '))"
+            echo "La release $RELEASE_TAG ya existe para este commit; no se sobrescriben sus instaladores."
+            exit 0
+          fi
+          cat > release-notes.md <<'NOTES'
+          Dos aplicaciones instalables con su interfaz incluida: Live Productions Equipo (Requerimiento y Contabilidad de Equipo) y Luxury Travel.
+
+          Requieren conexión a internet y las cuentas existentes de liveproductionsgt.com. Los datos y permisos permanecen en el servidor.
+
+          Mac: elegir arm64 (Apple Silicon) o x64 (Intel); abrir el DMG y mover la aplicación a Aplicaciones. Windows: ejecutar el instalador completo EXE x64. No se necesita instalar Node.js.
+
+          Esta entrega no está notarizada por Apple ni firmada con un certificado comercial de Windows. macOS utiliza firma ad-hoc. Los sistemas pueden mostrar advertencias de confianza.
+
+          Cada plataforma incluye SHA256SUMS y build-info.json con versión, SHA del código y huellas de los archivos.
+          NOTES
+          printf '\nCódigo de la release: `%s`.\n' "$GITHUB_SHA" >> release-notes.md
+          gh release create "$RELEASE_TAG" ./*.dmg ./*.zip ./*.exe ./*-SHA256SUMS.txt ./*-build-info.json --target "$GITHUB_SHA" --title "Aplicaciones de escritorio ${RELEASE_VERSION}" --notes-file release-notes.md
