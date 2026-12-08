@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readPage, parseTsv, validateOptions } = require('./runtime/ocr.cjs');
+const path = require('node:path');
+const { readPage, parseTsv, validateOptions, pdfResourceDirectories } = require('./runtime/ocr.cjs');
 
 function scannedPdf() {
   const { createCanvas } = require('@napi-rs/canvas');
@@ -32,6 +33,19 @@ test('OCR valida entradas antes de crear un worker', async () => {
   await assert.rejects(readPage(Buffer.alloc(0)), { code: 'EQUIPMENT_PDF_OCR_REVIEW' });
   assert.throws(() => validateOptions(Buffer.from('pdf'), { pageNumber: 0 }), /página PDF válida/);
   assert.throws(() => validateOptions(Buffer.from('pdf'), { timeoutMs: Infinity }), /página PDF válida/);
+});
+
+test('PDFJS recibe rutas locales con barra final válida en Windows y macOS', () => {
+  assert.deepEqual(pdfResourceDirectories('D:\\Aplicaciones\\Equipo Live\\node_modules\\pdfjs-dist', path.win32), {
+    cMapUrl: 'D:/Aplicaciones/Equipo Live/node_modules/pdfjs-dist/cmaps/',
+    standardFontDataUrl: 'D:/Aplicaciones/Equipo Live/node_modules/pdfjs-dist/standard_fonts/',
+    wasmUrl: 'D:/Aplicaciones/Equipo Live/node_modules/pdfjs-dist/wasm/'
+  });
+  assert.deepEqual(pdfResourceDirectories('/Applications/Equipo Live/node_modules/pdfjs-dist', path.posix), {
+    cMapUrl: '/Applications/Equipo Live/node_modules/pdfjs-dist/cmaps/',
+    standardFontDataUrl: '/Applications/Equipo Live/node_modules/pdfjs-dist/standard_fonts/',
+    wasmUrl: '/Applications/Equipo Live/node_modules/pdfjs-dist/wasm/'
+  });
 });
 
 test('OCR mantiene coordenadas, confianza y revisión obligatoria', () => {

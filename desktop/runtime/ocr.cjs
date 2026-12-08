@@ -37,6 +37,13 @@ function validateOptions(buffer, options = {}) {
   return { pageNumber, dpi: Math.min(dpi, 200), timeoutMs: Math.min(timeoutMs, 120000) };
 }
 
+function pdfResourceDirectories(packageRoot, pathApi = path) {
+  // PDFJS requires a literal trailing slash, including on Windows. Its Node
+  // factories read these filesystem paths directly; file: URLs are not accepted.
+  const directory = name => pathApi.join(packageRoot, name).split(pathApi.sep).join('/') + '/';
+  return { cMapUrl: directory('cmaps'), standardFontDataUrl: directory('standard_fonts'), wasmUrl: directory('wasm') };
+}
+
 async function recognizePdfPage(buffer, options) {
   // The worker is terminated on timeout, including rendering and its OCR worker.
   // No source PDFs or recognized text are written to disk.
@@ -75,7 +82,7 @@ async function executeOcr() {
   for (const name of ['DOMMatrix', 'ImageData', 'Path2D']) if (!globalThis[name]) globalThis[name] = canvasModule[name];
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const pdfRoot = path.dirname(require.resolve('pdfjs-dist/package.json'));
-  const loading = getDocument({ data: workerData.bytes, isEvalSupported: false, disableFontFace: true, useSystemFonts: true, useWorkerFetch: false, stopAtErrors: true, maxImageSize: 16000000, cMapUrl: path.join(pdfRoot, 'cmaps') + path.sep, cMapPacked: true, standardFontDataUrl: path.join(pdfRoot, 'standard_fonts') + path.sep, wasmUrl: path.join(pdfRoot, 'wasm') + path.sep });
+  const loading = getDocument({ data: workerData.bytes, isEvalSupported: false, disableFontFace: true, useSystemFonts: true, useWorkerFetch: false, stopAtErrors: true, maxImageSize: 16000000, ...pdfResourceDirectories(pdfRoot), cMapPacked: true });
   let document, ocr;
   try {
     document = await loading.promise;
@@ -116,4 +123,4 @@ if (!isMainThread) {
   }
 }
 
-module.exports = { readPage, parseTsv, validateOptions };
+module.exports = { readPage, parseTsv, validateOptions, pdfResourceDirectories };
