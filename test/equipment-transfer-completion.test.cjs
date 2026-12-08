@@ -52,6 +52,8 @@ test("dos orígenes aportan uno y dos a un destino de cinco y el saldo dos se pr
   assert.equal(cards.length, 2); assert.equal(cards.reduce((total, card) => total + card.usedItems[0].quantity, 0), 3);
   assert.ok(cards.every(card => additions(card).a === 2));
   assert.deepEqual(cards.map(card => card.showAdditionalItems), [true, false]);
+  const interactive = View.build(plan, undefined, { includeAlternatives: true }).cards.filter(card => card.selected);
+  assert.deepEqual(interactive.map(card => card.showAdditionalItems), [true, true], "el editor conserva el mismo saldo visible en cada tarjeta sin duplicarlo en el reporte consolidado");
   assert.deepEqual(copy(plan), before);
 });
 

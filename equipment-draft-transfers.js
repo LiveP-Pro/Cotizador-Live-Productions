@@ -80,7 +80,7 @@
     let committedRoutes = new Map(), committedReviewedOrigins = [], committedReviewScopes = new Map();
     let confirmationCancelled=null;
     let overlay = null, confirmation = null, workEvents = null, workIds = [], workEstimates = [], workEdits = [], workSplitOrigins = [], workPlan = null, workBusy = false, modalVersion = 0, lastFocus = null, openedSourceKey = '', initialDraftKey = '', editorOpen = false, focusedPair = null;
-    let workReviewedOrigins = new Set(), workDownload = null;
+    let workReviewedOrigins = new Set(), workDownload = null, coverageBusy = false;
     const currentEvents = () => copy(bridge.events());
     const estimates = edits => mergeEstimates(bridge.transferOptions?.()?.routeEstimates || [],edits);
     const dataKey = (events,ids,routes,edits,splitOrigins=[]) => JSON.stringify([events,bridge.inventory(),bridge.range?.(),ids,routes,edits,splitOrigins]);
@@ -157,8 +157,17 @@
     function status(message,isError=false) {
       const target=overlay?.querySelector('[data-draft-status]');if(target){target.textContent=message;target.classList.toggle('is-error',isError);}
     }
-    function setBusy(value) {
-      workBusy=value;if(!overlay)return;
+    function setBusy(value, pendingCoverage=false) {
+      workBusy=value;coverageBusy=value&&pendingCoverage;if(!overlay)return;
+      if(coverageBusy){
+        // A checked input is not yet a validated allocation. Replace the old
+        // percentage while the server checks this selection, rather than
+        // leaving it beside a newly checked route as though it were current.
+        overlay.querySelectorAll('[data-draft-header-completion]').forEach(header=>{
+          header.setAttribute?.('aria-busy','true');header.innerHTML=coveragePendingHtml();
+        });
+        overlay.querySelectorAll('[data-draft-remaining-inline]').forEach(section=>{section.innerHTML='<p role="status">Actualizando el equipo pendiente de este destino…</p>';});
+      }
       overlay.querySelectorAll('[data-draft-event],[data-draft-substitution-line],[data-draft-substitution-inventory],[data-draft-substitution-quantity],[data-draft-substitution-reason],[data-draft-substitution-compatible],[data-draft-substitute],[data-draft-choose-bundle],[data-draft-route],[data-draft-quantity],[data-draft-note],[data-draft-save-edit],[data-draft-travel],[data-draft-handling],[data-draft-distance],[data-draft-confirm-time],[data-draft-select-all],[data-draft-select-none],[data-draft-recalculate],[data-draft-apply],[data-draft-download],[data-draft-review-recommendation],[data-draft-pair],[data-draft-complete-destination],[data-draft-edit-pair],[data-draft-edit-all],[data-draft-unused-pair]').forEach(control=>{control.disabled=value;});
       if(!value)overlay.querySelectorAll('[data-draft-field="setupApplies"]').forEach(input=>{const target=overlay.querySelector(`[data-draft-event="${input.dataset.draftEvent}"][data-draft-field="setupAt"]`);if(target)target.disabled=!input.checked;});
     }
@@ -351,9 +360,21 @@
     }
     function headerCompletionHtml(card) {
       const header=card.headerCompletion;if(!header?.applicable)return '';
+      if(coverageBusy)return `<div class="equipment-draft-header-completion" data-draft-header-completion="${esc(card.toEventId)}" aria-busy="true">${coveragePendingHtml()}</div>`;
       const accepted=list(header.acceptedContributions),complete=header.status==='selected_complete';
       const preview=!card.selected&&card.projectedDestinationCompletion?.applicable?card.projectedDestinationCompletion:null;
       return `<div class="equipment-draft-header-completion ${complete?'is-complete':''}" data-draft-header-completion="${esc(card.toEventId)}"><div class="equipment-draft-coverage-title"><strong>${complete?'Equipo al 100%':'Equipo del destino'}</strong><strong class="equipment-draft-header-total">Cubierto: ${esc(header.currentCoveredPercentageLabel)} · Pendiente: ${esc(header.currentPendingPercentageLabel)}</strong></div><progress max="100" value="${header.hasRemainingEquipment&&Number(header.currentCoveredPercentage)===100?99.9:Number(header.currentCoveredPercentage)||0}" aria-label="Equipo cubierto del destino: ${esc(header.currentCoveredPercentageLabel)}"></progress><div class="equipment-draft-header-contributions">${accepted.length?accepted.map(origin=>`<p><strong>${esc(origin.percentageLabel)}</strong> desde ${esc(origin.fromLabel)} · ${esc(origin.fromDayLabel)} <small>Seleccionado${origin.deliveryPhase==='event'?' · complemento antes del evento':''}</small></p>`).join(''):'<p>Todavía no hay equipo asignado por trasiego a este destino.</p>'}</div>${preview?`<p class="equipment-draft-projected-coverage">Al elegir este trasiego: ${esc(preview.coveredPercentageLabel)} cubierto · ${esc(preview.pendingPercentageLabel)} pendiente. Es una propuesta.</p>`:''}${accepted.length?'<small class="equipment-draft-committed-note">Estas cantidades quedan comprometidas en este plan y no se ofrecen para otros eventos incompatibles.</small>':''}</div>`;
+    }
+    function coveragePendingHtml() {
+      return '<p role="status" data-draft-coverage-pending><strong>Recalculando el equipo del destino…</strong></p><progress max="100" aria-label="Recalculando cobertura del destino"></progress><small>El porcentaje y los faltantes se actualizarán al validar esta selección.</small>';
+    }
+    function remainingEquipmentHtml(card) {
+      const completion=card.destinationCompletion;if(!completion?.applicable)return '';
+      // This is the current destination balance, including all accepted
+      // origins. An unchecked alternative must not replace it with a preview.
+      const pending=list(completion.items).filter(item=>Number(item.quantity)>0);
+      const rows=items=>`<ul>${items.map(item=>`<li><strong>${esc(item.quantity)} ×</strong> <span>${esc(item.description)}</span></li>`).join('')}</ul>`;
+      return `<section class="equipment-draft-remaining-inline ${pending.length?'':'is-complete'}" data-draft-remaining-inline="${esc(card.toEventId)}"><div><strong>Equipo que falta para completar el destino</strong><span>${pending.length?`${pending.length} ${pending.length===1?'referencia pendiente':'referencias pendientes'} · ${esc(completion.pendingPercentageLabel)}`:'No falta equipo · Equipo al 100%'}</span></div>${coverageBusy?'<p role="status">Actualizando el equipo pendiente de este destino…</p>':pending.length?`${rows(pending.slice(0,6))}${pending.length>6?`<details><summary>Ver las ${pending.length-6} referencias restantes</summary>${rows(pending.slice(6))}</details>`:''}<small>Este saldo se reduce con los aportes seleccionados. El equipo pendiente puede salir de otros eventos disponibles o de bodega; solo el faltante de existencias genera renta. Los consumibles se calculan aparte.</small>`:'<p>El equipo reutilizable de este destino está cubierto con las cantidades asignadas.</p>'}</section>`;
     }
     function complementOptionsHtml(card) {
       if(!cardIsSelected(card))return '';
@@ -379,6 +400,7 @@
         return `<article class="equipment-draft-recommendation ${card.needsVerification?'needs-review':''} ${selected?'is-selected':''}" data-draft-recommendation="${esc(card.id)}">
           <div class="equipment-draft-recommendation-heading"><label class="equipment-draft-pair-choice"><input type="checkbox" data-draft-pair="${index}" aria-label="Seleccionar trasiego ${esc(card.fromLabel)} a ${esc(card.toLabel)}" ${selected?'checked':''} ${workBusy||!selectable?'disabled':''}><span><span class="equipment-draft-pair-title">${esc(card.fromLabel)} · ${esc(card.fromDayLabel)}</span><span aria-hidden="true">→</span><span class="equipment-draft-pair-title">${esc(card.toLabel)} · ${esc(card.toDayLabel)}</span>${card.deliveryPhase!=='event'&&destination.setupApplies!==false?`<small class="equipment-draft-target-date">Evento: ${esc(dateLabelForModal(destination.date||localTime(destination.startAt).slice(0,10)))}</small>`:''}</span></label><strong class="equipment-draft-pair-state">${card.status==='confirmed'?'Trasiego confirmado':selected?'Seleccionado en el borrador':card.needsVerification?'Verificar traslado':card.selectable===false?'Sin unidades propias disponibles':card.recommended?'Recomendado':'Alternativa'}</strong></div>
           ${headerCompletionHtml(card)}
+          ${remainingEquipmentHtml(card)}
           ${card.showAdditionalItems===false?'':complementOptionsHtml(card)}
           <p class="equipment-draft-recommendation-reason">${esc(card.recommendation)}</p>
           ${card.needsVerification?`<p><button type="button" data-draft-review-recommendation="${index}" ${workBusy?'disabled':''}>Verificar y agregar este trasiego</button></p>`:''}
@@ -461,7 +483,7 @@
       if(!overlay||workBusy||confirmation)return false;
       try {readEvents();readTransferEdits();readEstimateChanges();}catch(error){status(error.message,true);return false;}
       if(!confirmDelivery(list(workPlan?.candidates).filter(route=>workIds.includes(route.id)),()=>recalculate(selectAll)))return false;
-      setBusy(true);const version=modalVersion,eventsToCalculate=copy(workEvents),idsToCalculate=[...workIds],estimatesToCalculate=estimates(workEstimates),editsToCalculate=copy(workEdits),splitOriginsToCalculate=[...workSplitOrigins],previousCandidates=copy(workPlan?.candidates||[]);
+      setBusy(true,true);const version=modalVersion,eventsToCalculate=copy(workEvents),idsToCalculate=[...workIds],estimatesToCalculate=estimates(workEstimates),editsToCalculate=copy(workEdits),splitOriginsToCalculate=[...workSplitOrigins],previousCandidates=copy(workPlan?.candidates||[]);
       status('Analizando eventos y equipo…');
       try {
         let plan=await calculate(eventsToCalculate,idsToCalculate,estimatesToCalculate,editsToCalculate,splitOriginsToCalculate,workDeliveryApprovals,[...workReleasedDeliveryIds]);

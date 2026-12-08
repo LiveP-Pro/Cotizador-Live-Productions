@@ -11,6 +11,7 @@ function sixEvents(){
 }
 function inventory(){return {savedAt:'fuente-sintética-actual',state:{items:['consola','base','a','b','c','d'].map(id=>({id,name:`Referencia ${id}`,quantity:2,itemType:'equipo'})),movements:[]}};}
 function setup(){const h=harness({events:sixEvents(),estimates:[{fromPlace:'Lugar origen',toPlace:'Lugar destino',travelMinutes:60,handlingMinutes:30,distanceKm:12}]});h.setStock(inventory());return h;}
+function equipmentSections(card){const lists=card.querySelector('.equipment-draft-equipment-lists');assert.ok(lists,'listas del detalle de equipo');return lists.querySelectorAll('section');}
 
 test('al abrir trasiego muestra seis eventos y permite elegir la recomendación con días, porcentaje y tres listas',async()=>{
  const h=setup(),before=copy(h.events()),stock=copy(h.stock());await h.api.show();
@@ -18,7 +19,7 @@ test('al abrir trasiego muestra seis eventos y permite elegir la recomendación 
  const cards=h.modal().querySelectorAll('[data-draft-recommendation]');assert.equal(cards.length,1);
  const card=cards[0];assert.match(card.textContent,/Evento origen/);assert.match(card.textContent,/jueves 26\/11\/2026/);
  assert.match(card.textContent,/Montaje · Evento destino/);assert.match(card.textContent,/viernes 27\/11\/2026/);assert.match(card.textContent,/Coincidencia del origen: 50%/);
- const sections=card.querySelectorAll('section');assert.equal(sections.length,3);
+ const sections=equipmentSections(card);assert.equal(sections.length,3);
  assert.match(sections[0].textContent,/Equipo que se utilizará/);assert.match(sections[0].textContent,/Referencia consola/);assert.match(sections[0].textContent,/2 ×/);
  assert.match(sections[1].textContent,/Equipo que no se utilizará/);assert.match(sections[1].textContent,/Referencia base/);
  assert.match(sections[2].textContent,/Equipo adicional para completar el evento/);assert.match(sections[2].textContent,/Referencia consola/);assert.match(sections[2].textContent,/1 ×/);
@@ -48,8 +49,8 @@ test('el editor sólo aparece al solicitarlo y su apertura no vuelve a calcular 
 test('una cantidad editada cambia la lista simple; cancelar confirmación y X conservan fuente e inventario',async()=>{
  const h=setup(),before=copy(h.events()),stock=copy(h.stock());await h.api.show();await h.openEditor();
  h.get('[data-draft-quantity="0"]').value='1';h.get('[data-draft-note="0"]').value='Cargar consola en el mismo camión';await h.click('[data-draft-save-edit="0"]');
- const card=h.get('[data-draft-recommendation]');assert.match(card.querySelectorAll('section')[0].textContent,/1 ×/);assert.match(card.textContent,/Cargar consola en el mismo camión/);
- const additional=card.querySelectorAll('section')[2];assert.match(additional.textContent,/Equipo adicional para completar el evento/);assert.match(additional.textContent,/Referencia consola/);assert.match(additional.textContent,/2 ×/);
+ const card=h.get('[data-draft-recommendation]');assert.match(equipmentSections(card)[0].textContent,/1 ×/);assert.match(card.textContent,/Cargar consola en el mismo camión/);
+ const additional=card.querySelector('.equipment-draft-additional');assert.match(additional.textContent,/Equipo adicional para completar el evento/);assert.match(additional.textContent,/Referencia consola/);assert.match(additional.textContent,/2 ×/);
  await h.click('[data-draft-toggle-editor]');await h.click('[data-draft-apply]');
  assert.ok(h.get('[data-draft-confirm-accept]'));await h.click('[data-draft-confirm-cancel]');assert.equal(h.updates.length,0);
  await h.click('[data-draft-close]');assert.deepEqual(h.events(),before);assert.deepEqual(h.stock(),stock);assert.deepEqual(copy(h.api.selection().selectedTransferIds),[]);
@@ -66,7 +67,7 @@ test('los nombres y equipos del cuadro simple se escapan como texto y no ejecuta
  const bad='<img src=x onerror="alert(1)"><script>alert(2)</script>',h=setup(),events=h.events(),stock=h.stock();
  events[0].name=bad;for(const event of events)for(const item of event.sections[0].items)if(item.warehouseInventoryId==='consola')item.description=bad;stock.state.items.find(item=>item.id==='consola').name=bad;h.setEvents(events);h.setStock(stock);await h.api.show();
  assert.equal(h.modal().querySelectorAll('img,script').length,0);assert.match(h.get('[data-draft-routes]').innerHTML,/&lt;img/);
- assert.match(h.get('[data-draft-routes]').textContent,/<img src=x/);assert.match(h.get('[data-draft-recommendation]').querySelectorAll('section')[2].textContent,/<img src=x/);assert.equal(h.updates.length,0);
+ assert.match(h.get('[data-draft-routes]').textContent,/<img src=x/);assert.match(h.get('[data-draft-recommendation]').querySelector('.equipment-draft-additional').textContent,/<img src=x/);assert.equal(h.updates.length,0);
 });
 
 test('una coincidencia sin viaje verificado se identifica como pendiente y no se ofrece aplicar trasiegos inexistentes',async()=>{
@@ -82,19 +83,30 @@ test('una coincidencia sin viaje verificado se identifica como pendiente y no se
 
 test('la lista adicional queda vacía y muestra Equipo al 100% cuando el trasiego cubre todo el destino',async()=>{
  const h=setup(),events=h.events();events.find(event=>event.id==='destino').sections[0].items[0].quantity=2;h.setEvents(events);await h.api.show();
- const sections=h.get('[data-draft-recommendation]').querySelectorAll('section');assert.equal(sections.length,3);
+ const card=h.get('[data-draft-recommendation]'),sections=equipmentSections(card);assert.equal(sections.length,3);
  assert.match(sections[2].textContent,/Equipo adicional para completar el evento/);assert.equal(sections[2].querySelector('[data-draft-additional-items]').textContent,'');assert.match(h.get('[data-draft-header-completion]').textContent,/Equipo al 100%/);assert.equal(sections[2].querySelectorAll('li').length,0);assert.equal(h.updates.length,0);
+ const inline=card.querySelector('[data-draft-remaining-inline="destino"]');assert.ok(inline);assert.match(inline.textContent,/No falta equipo/);assert.equal(inline.querySelectorAll('li').length,0);
 });
 
 
-test('dos trasiegos al mismo destino muestran una sola lista adicional y conservan ambos camiones',async()=>{
+test('dos trasiegos al mismo destino muestran el saldo y selector en ambas tarjetas sin duplicar demanda ni camiones',async()=>{
  const events=[event('origen-consola','26',{consola:2}),event('origen-base','26',{base:1}),event('destino','27',{consola:3,base:2})];
  const estimates=['origen-consola','origen-base'].map(id=>({fromPlace:`Lugar ${id}`,toPlace:'Lugar destino',travelMinutes:60,handlingMinutes:30,distanceKm:12}));
  const h=harness({events,estimates});h.setStock(inventory());await h.api.show();
  const cards=h.modal().querySelectorAll('[data-draft-recommendation]');assert.equal(cards.length,2);
  assert.ok(cards.every(card=>/Evento destino/.test(card.textContent)));
- const additional=h.modal().querySelectorAll('.equipment-draft-additional');assert.equal(additional.length,1,'el complemento es por destino, sin duplicarse entre camiones');
- const items=additional[0].querySelectorAll('li');assert.equal(items.length,2);for(const item of items)assert.match(item.textContent,/1 ×/);
- assert.match(additional[0].textContent,/Referencia consola/);assert.match(additional[0].textContent,/Referencia base/);
+ for(const card of cards){
+  const additional=card.querySelector('.equipment-draft-additional');assert.ok(additional,'cada tarjeta muestra cómo completar su destino');
+  const items=additional.querySelectorAll('li');assert.equal(items.length,2);for(const item of items)assert.match(item.textContent,/1 ×/);
+  assert.match(additional.textContent,/Referencia consola/);assert.match(additional.textContent,/Referencia base/);
+  assert.ok(card.querySelector('[data-draft-complement-selector="destino"]'),'el selector queda accesible desde cualquiera de los camiones');
+  const inline=card.querySelector('[data-draft-remaining-inline="destino"]');assert.ok(inline);assert.equal(inline.querySelectorAll('li').length,2);
+ }
+ const plan=h.planFor(h.calls.at(-1));
+ for(const [id,requested,demand]of [['consola',3,5],['base',2,3]]){
+  const rows=plan.rows.filter(row=>row.warehouseInventoryId===id);assert.equal(rows.length,1,'mostrar el saldo en dos tarjetas no duplica la fila de demanda');
+  assert.equal(rows[0].eventQuantities.destino,requested);assert.equal(rows[0].demand,demand);
+ }
+ assert.deepEqual(plan.selectedTransfers.map(route=>[route.fromEventId,route.warehouseInventoryId,route.quantity]).sort(),[['origen-base','base',1],['origen-consola','consola',2]]);
  assert.equal(h.calls.at(-1).body.selectedTransferIds.length,2);assert.equal(h.updates.length,0);
 });

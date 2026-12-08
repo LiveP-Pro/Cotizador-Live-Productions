@@ -468,7 +468,10 @@
       card.additionalItems = completion.items;
       card.additionalIsProvisional = completion.provisional;
       card.additionalExplanation = completion.provisional ? "Adicional si se realiza el trasiego propuesto." : "";
-      card.showAdditionalItems = hypothetical || !shownDestinations.has(card.toEventId);
+      // In the interactive comparison, every pair must expose the shared
+      // remaining balance and donor selector. Consolidated reports still
+      // show that balance once per destination, without duplicating demand.
+      card.showAdditionalItems = includeAlternatives || hypothetical || !shownDestinations.has(card.toEventId);
       if (!hypothetical) shownDestinations.add(card.toEventId);
     }
     const destinationCompletions = new Map();

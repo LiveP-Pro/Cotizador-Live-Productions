@@ -496,3 +496,39 @@ test("agrupar filas de una referencia conserva una identificación o clasificaci
     }
   }
 });
+
+test("cada tarjeta elegida del mismo destino conserva el faltante y los donantes para completarlo", () => {
+  const input = headerFixture(), destination = input.events.find(event => event.id === "destino");
+  destination.sections[0].items.push({ warehouseInventoryId: "consumo", description: "Consumible sintético", quantity: 3 });
+  input.inventory.state.items.push({ id: "consumo", name: "Consumible sintético", itemType: "consumible", quantity: 1 });
+  const before = copy({ events: input.events, inventory: input.inventory });
+  const base = Draft.analyze(input.events, input.inventory, { ...input.options, selectedTransferIds: input.plan.selectedTransferIds,
+    transferEdits: input.plan.transferEdits, routeEstimates: input.plan.routeEstimates });
+  const apply = proposal => Draft.analyze(input.events, input.inventory, { ...input.options,
+    selectedTransferIds: proposal.selectedTransferIds, transferEdits: proposal.transferEdits,
+    splitAuthorizedOrigins: proposal.splitAuthorizedOrigins, deliveryAuthorizedTransferIds: proposal.deliveryAuthorizedTransferIds });
+  const first = completion(base, input.events).complementOptions.find(option => option.fromEventId === "C");
+  assert.ok(first); const partial = apply(first), partialBefore = copy(partial);
+  const cards = Presentation.build(partial, input.events, { includeAlternatives: true }).cards.filter(card => card.selected && card.toEventId === "destino");
+  assert.equal(cards.length, 2);
+  for (const card of cards) {
+    assert.equal(card.showAdditionalItems, true, `el segundo origen también debe poder completar desde su tarjeta: ${card.fromEventId}`);
+    assert.equal(card.destinationCompletion.coveredPercentageLabel, "90%");
+    assert.deepEqual(card.additionalEquipmentItems.map(item => [item.warehouseInventoryId, item.quantity]), [["ref-8", 1]]);
+    const remainingDonor = card.destinationCompletion.complementOptions.find(option => option.fromEventId === "B");
+    assert.ok(remainingDonor); assert.equal(remainingDonor.incrementalPercentageLabel, "10%");
+    assert.deepEqual(card.additionalConsumableItems.map(item => [item.warehouseInventoryId, item.quantity]), [["consumo", 3]]);
+  }
+  assert.deepEqual(partial, partialBefore, "mostrar el mismo saldo en varias tarjetas no duplica ni cambia la demanda");
+  const final = apply(cards[1].destinationCompletion.complementOptions.find(option => option.fromEventId === "B"));
+  const completedCards = Presentation.build(final, input.events, { includeAlternatives: true }).cards.filter(card => card.selected && card.toEventId === "destino");
+  assert.equal(completedCards.length, 3);
+  for (const card of completedCards) {
+    assert.equal(card.showAdditionalItems, true); assert.equal(card.headerCompletion.status, "selected_complete");
+    assert.deepEqual(card.additionalEquipmentItems, []); assert.deepEqual(card.destinationCompletion.complementOptions, []);
+    assert.deepEqual(card.additionalConsumableItems.map(item => [item.warehouseInventoryId, item.quantity]), [["consumo", 3]]);
+  }
+  assert.equal(final.rows.find(row => row.warehouseInventoryId === "consumo").purchase, 2);
+  assert.ok(final.selectedTransfers.every(route => route.warehouseInventoryId !== "consumo"));
+  assert.deepEqual({ events: input.events, inventory: input.inventory }, before);
+});
