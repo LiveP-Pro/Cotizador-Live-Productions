@@ -1972,25 +1972,36 @@ function rowToRecord(row) {
   };
 }
 
-function listQuotes(search) {
+function listQuotes(search, options = {}) {
   const text = String(search || "").trim();
+  const all = options.all === true;
+  const full = options.full === true;
   const limit = 80;
+  const mapRecord = (row) => {
+    const record = rowToRecord(row);
+    if (full) {
+      try { record.quoteData = JSON.parse(row.quote_data); } catch { record.quoteData = null; }
+    }
+    return record;
+  };
 
   if (!text) {
-    return db
-      .prepare(`
-        SELECT * FROM quotes
-        ORDER BY length(quote_number) DESC, quote_number DESC, id DESC
-        LIMIT ?
-      `)
-      .all(limit)
-      .map(rowToRecord);
+    const rows = all
+      ? db.prepare(`
+          SELECT * FROM quotes
+          ORDER BY length(quote_number) DESC, quote_number DESC, id DESC
+        `).all()
+      : db.prepare(`
+          SELECT * FROM quotes
+          ORDER BY length(quote_number) DESC, quote_number DESC, id DESC
+          LIMIT ?
+        `).all(limit);
+    return rows.map(mapRecord);
   }
 
   const contains = `%${text}%`;
   const startsWith = `${text}%`;
-  return db
-    .prepare(`
+  const sql = `
       SELECT * FROM quotes
       WHERE quote_number LIKE ?
          OR quote_code LIKE ?
@@ -2001,10 +2012,12 @@ function listQuotes(search) {
          OR event_place LIKE ?
          OR file_name LIKE ?
       ORDER BY length(quote_number) DESC, quote_number DESC, id DESC
-      LIMIT ?
-    `)
-    .all(startsWith, contains, contains, contains, contains, contains, contains, contains, limit)
-    .map(rowToRecord);
+    `;
+  const params = [startsWith, contains, contains, contains, contains, contains, contains, contains];
+  const rows = all
+    ? db.prepare(sql).all(...params)
+    : db.prepare(`${sql} LIMIT ?`).all(...params, limit);
+  return rows.map(mapRecord);
 }
 
 function getQuote(id) {
@@ -4543,7 +4556,12 @@ async function handleRequest(request, response) {
 
     if (request.method === "GET" && url.pathname === "/api/cotizaciones") {
       if (!requireAuth(request, response)) return;
-      jsonResponse(response, 200, { records: listQuotes(url.searchParams.get("search")) });
+      jsonResponse(response, 200, {
+        records: listQuotes(url.searchParams.get("search"), {
+          all: url.searchParams.get("all") === "1",
+          full: url.searchParams.get("full") === "1"
+        })
+      });
       return;
     }
 
