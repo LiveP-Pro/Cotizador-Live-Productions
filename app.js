@@ -5144,6 +5144,12 @@ function renderQuoteLanguage() {
   document.querySelector("#requirementText").innerHTML = isEnglish
     ? "<strong>Requirement:</strong> The equipment must remain covered in a secure location or under a canopy for its protection."
     : "<strong>Requerimiento:</strong> El equipo debe quedar siempre bajo techo en un lugar seguro o toldo para la protección del equipo.";
+  const additionalChargeLegend = document.querySelector("#additionalChargeLegend");
+  if (additionalChargeLegend) {
+    additionalChargeLegend.innerHTML = isEnglish
+      ? "If setup needs to be done one day before the event, an additional charge of Q1,500 will apply.<br />If teardown needs to be done one day after the event, an additional charge of Q1,500 will apply."
+      : "Si el montaje debiera realizarse un día antes del evento tendrá un cobro adicional de Q1,500.<br />Si el desmontaje debiera realizarse un día después del evento tendrá un cobro adicional de Q1,500.";
+  }
   setDocumentText("packageTotalLabel", "Paquete", "Package");
   setDocumentText("extrasTotalLabel", "Extras", "Extras");
   setDocumentText("discountTotalLabel", "Descuento", "Discount");
