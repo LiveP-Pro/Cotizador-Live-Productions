@@ -552,6 +552,8 @@ const elements = {
   extrasList: document.querySelector("#extrasList"),
   additionalServicesButton: document.querySelector("#additionalServicesButton"),
   additionalServicesSection: document.querySelector("#additionalServicesSection"),
+  additionalServicesGrid: document.querySelector("#additionalServicesGrid"),
+  additionalServicesEmpty: document.querySelector("#additionalServicesEmpty"),
   quotePackageTitle: document.querySelector("#quotePackageTitle"),
   quoteCode: document.querySelector("#quoteCode"),
   introMessage: document.querySelector("#introMessage"),
@@ -562,10 +564,13 @@ const elements = {
   packagePriceBadge: document.querySelector("#packagePriceBadge"),
   selectedExtrasSection: document.querySelector("#selectedExtrasSection"),
   selectedExtras: document.querySelector("#selectedExtras"),
+  selectedExtrasFoot: document.querySelector("#selectedExtrasFoot"),
   baseTotalRow: document.querySelector("#baseTotalRow"),
   baseTotal: document.querySelector("#baseTotal"),
   extrasTotalRow: document.querySelector("#extrasTotalRow"),
   extrasTotal: document.querySelector("#extrasTotal"),
+  subtotalTotalRow: document.querySelector("#subtotalTotalRow"),
+  subtotalTotal: document.querySelector("#subtotalTotal"),
   discountTotalRow: document.querySelector("#discountTotalRow"),
   discountTotal: document.querySelector("#discountTotal"),
   vatTotalRow: document.querySelector("#vatTotalRow"),
@@ -5103,6 +5108,7 @@ function renderManualServiceEditor(pkg, options = {}) {
 
 function renderSelectedExtrasTable(selected) {
   clearNode(elements.selectedExtras);
+  if (elements.selectedExtrasFoot) clearNode(elements.selectedExtrasFoot);
   elements.selectedExtrasSection.classList.toggle("is-hidden", selected.length === 0);
 
   selected.forEach((extra) => {
@@ -5114,6 +5120,16 @@ function renderSelectedExtrasTable(selected) {
     );
     elements.selectedExtras.appendChild(row);
   });
+
+  if (selected.length > 0 && elements.selectedExtrasFoot) {
+    const subtotal = selected.reduce((sum, extra) => sum + extraTotalPrice(extra), 0);
+    const row = document.createElement("tr");
+    row.className = "extras-subtotal-row";
+    const labelCell = makeCell(quoteLanguage === "en" ? "Subtotal" : "Subtotal");
+    labelCell.colSpan = 2;
+    row.append(labelCell, makeCell(formatMoney(subtotal), "price-column"));
+    elements.selectedExtrasFoot.appendChild(row);
+  }
 }
 
 function setDocumentText(id, spanish, english) {
@@ -5142,16 +5158,18 @@ function renderQuoteLanguage() {
   setDocumentText("extrasPriceHeader", "Precio", "Price");
   setDocumentText("paymentTitle", "Condiciones de Pago:", "Payment Terms:");
   document.querySelector("#requirementText").innerHTML = isEnglish
-    ? "<strong>Requirement:</strong> The equipment must remain covered in a secure location or under a canopy for its protection."
-    : "<strong>Requerimiento:</strong> El equipo debe quedar siempre bajo techo en un lugar seguro o toldo para la protección del equipo.";
+    ? "<strong>Requirements:</strong> The equipment must remain covered in a secure location or under a canopy for its protection."
+    : "<strong>Requerimientos:</strong> El equipo debe quedar siempre bajo techo en un lugar seguro o toldo para la protección del equipo.";
+  const additionalCharge = `${currencySymbol()}1,500`;
   const additionalChargeLegend = document.querySelector("#additionalChargeLegend");
   if (additionalChargeLegend) {
     additionalChargeLegend.innerHTML = isEnglish
-      ? "If setup needs to be done one day before the event, an additional charge of Q1,500 will apply.<br />If teardown needs to be done one day after the event, an additional charge of Q1,500 will apply."
-      : "Si el montaje debiera realizarse un día antes del evento tendrá un cobro adicional de Q1,500.<br />Si el desmontaje debiera realizarse un día después del evento tendrá un cobro adicional de Q1,500.";
+      ? `If setup needs to be done one day before the event, an additional charge of ${additionalCharge} will apply.<br />If teardown needs to be done one day after the event, an additional charge of ${additionalCharge} will apply.`
+      : `Si el montaje debiera realizarse un día antes del evento tendrá un cobro adicional de ${additionalCharge}.<br />Si el desmontaje debiera realizarse un día después del evento tendrá un cobro adicional de ${additionalCharge}.`;
   }
   setDocumentText("packageTotalLabel", "Paquete", "Package");
   setDocumentText("extrasTotalLabel", "Extras", "Extras");
+  setDocumentText("subtotalTotalLabel", "Subtotal", "Subtotal");
   setDocumentText("discountTotalLabel", "Descuento", "Discount");
   setDocumentText("vatTotalLabel", "IVA 12%", "VAT 12%");
   setDocumentText("grandTotalLabel", "Total", "Total");
@@ -5160,6 +5178,11 @@ function renderQuoteLanguage() {
     "additionalServicesTitle",
     "Servicios Adicionales (no incluidos en la cotización):",
     "Additional Services (not included in this quote):"
+  );
+  setDocumentText(
+    "additionalServicesEmpty",
+    "Todos los servicios adicionales listados ya están incluidos en la cotización.",
+    "All listed additional services are already included in this quote."
   );
   setDocumentText("signatureLabel", "Firma:", "Signature:");
   setDocumentText("addressLabel", "Direccion:", "Address:");
@@ -5229,6 +5252,11 @@ function renderTotals(pkg, selected) {
   );
   elements.extrasTotal.textContent = formatMoney(totals.extrasTotal);
   elements.extrasTotalRow.classList.toggle("is-hidden", selected.length === 0);
+  const showSubtotalRow = !hideTotals && ((includeDiscount && totals.discountTotal > 0) || includeVat);
+  if (elements.subtotalTotalRow && elements.subtotalTotal) {
+    elements.subtotalTotal.textContent = formatMoney(totals.subtotal);
+    elements.subtotalTotalRow.classList.toggle("is-hidden", !showSubtotalRow);
+  }
   elements.discountTotal.textContent = `-${formatMoney(totals.discountTotal)}`;
   elements.discountTotalRow.classList.toggle("is-hidden", !includeDiscount || totals.discountTotal <= 0);
   elements.vatTotal.textContent = formatMoney(totals.vatTotal);
@@ -5295,12 +5323,63 @@ function renderMountingPageState() {
   applyMountingPageButtonState(elements.batchMountingPageButton);
 }
 
-function renderAdditionalServicesState() {
+const ADDITIONAL_SERVICE_RULES = [
+  { test: /grupos? musical(es)?|musical group/, extraIds: [] },
+  { test: /personajes? cabezon(es)?|big.?head|character heads?/, extraIds: ["personajes-cabezones", "personajes-cabezones-interior"] },
+  { test: /batucada/, extraIds: ["batucada", "batucada-neon", "batucada-interior", "batucada-neon-interior"] },
+  { test: /grabacion de video|video recording/, extraIds: ["servicio-grabacion-video"] },
+  { test: /saxofonic/, extraIds: ["saxofonic-solo-extra"] },
+  { test: /violin/, extraIds: ["violin-electrico"] },
+  { test: /pirotecnia fria|cold spark/, extraIds: ["pirotecnia-fria"] },
+  { test: /pistola led co2|led co2 (gun|cannon)/, extraIds: ["pistola-led-co2", "pistola-led-co2-interior"] },
+  { test: /confeti|confetti/, extraIds: ["maquina-confeti"] },
+  { test: /pantalla led|led screen/, extraIds: ["pantalla-led"] },
+  { test: /\btarima\b|stage platform/, extraIds: ["tarima"] },
+  { test: /bus de shots?|shots? bus/, extraIds: ["bus-shots", "bus-shots-interior"] },
+  { test: /carrito de shots?|shots? cart/, extraIds: ["carrito-shots"] },
+  { test: /pianista|pianist|piano player/, extraIds: ["pianista-piano-cola", "pianista-piano-cola-interior"] }
+];
+
+function normalizeServiceMatchText(value) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function renderAdditionalServicesState(pkg, selected) {
   elements.additionalServicesSection.classList.toggle("is-hidden", !includeAdditionalServices);
   elements.additionalServicesButton.classList.toggle("is-active", includeAdditionalServices);
   elements.additionalServicesButton.setAttribute("aria-pressed", String(includeAdditionalServices));
   elements.additionalServicesButton.textContent =
     quoteLanguage === "en" ? "Additional services" : "Servicios adicionales";
+
+  if (!elements.additionalServicesGrid) return;
+  const quotedTexts = [];
+  if (pkg) {
+    packageDisplayItems(pkg).forEach((item) => {
+      if (Array.isArray(item) && item[1]) quotedTexts.push(normalizeServiceMatchText(item[1]));
+    });
+  }
+  const selectedExtrasList = Array.isArray(selected) ? selected : [];
+  selectedExtrasList.forEach((extra) => quotedTexts.push(normalizeServiceMatchText(extraDescription(extra))));
+  const selectedIds = new Set(selectedExtrasList.map((extra) => extra.id));
+
+  let visibleCount = 0;
+  elements.additionalServicesGrid.querySelectorAll("li").forEach((item) => {
+    const text = normalizeServiceMatchText(item.textContent);
+    const rule = ADDITIONAL_SERVICE_RULES.find((entry) => entry.test.test(text));
+    const quoted = Boolean(rule) &&
+      (rule.extraIds.some((id) => selectedIds.has(id)) || quotedTexts.some((quotedText) => rule.test.test(quotedText)));
+    item.classList.toggle("is-hidden", quoted);
+    if (!quoted) visibleCount += 1;
+  });
+  elements.additionalServicesGrid.classList.toggle("is-hidden", visibleCount === 0);
+  if (elements.additionalServicesEmpty) {
+    elements.additionalServicesEmpty.classList.toggle("is-hidden", visibleCount !== 0);
+  }
 }
 
 function renderPaymentConditions() {
@@ -5333,7 +5412,7 @@ function renderQuote() {
   renderDiscountState();
   renderVatState();
   renderMountingPageState();
-  renderAdditionalServicesState();
+  renderAdditionalServicesState(pkg, selected);
   renderPaymentConditions();
   renderCurrencyState();
 

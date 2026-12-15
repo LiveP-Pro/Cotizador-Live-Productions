@@ -7,12 +7,12 @@
     <title>Cotizador Live Productions</title>
     <link rel="icon" type="image/jpeg" href="assets/logo-live-productions.jpeg" />
     <link rel="apple-touch-icon" href="assets/logo-live-productions.jpeg" />
-    <link rel="stylesheet" href="styles.css?v=20261215-additional-charge-legend-01" />
+    <link rel="stylesheet" href="styles.css?v=20261215-ajustes-extras-02" />
     <link rel="stylesheet" href="warehouse-inventory.css?v=20261008-stock-ingress-04" />
     <link rel="stylesheet" href="equipment-service-import.css?v=20261201-services-reader-01" />
     <link rel="stylesheet" href="equipment-name-picker.css?v=20261007-extras-02" />
     <script src="live-access.js?v=20261123-server-user-admin-01" defer></script>
-    <script src="app.js?v=20261215-additional-charge-legend-01" defer></script>
+    <script src="app.js?v=20261215-ajustes-extras-02" defer></script>
     <script src="equipment-catalog.js?v=20261014-dj-audio-01" defer></script>
     <script src="equipment-inventory.js?v=20261122-event-times-users-01" defer></script>
     <script src="equipment-service-import.js?v=20261201-services-reader-01" defer></script>
@@ -1066,6 +1066,7 @@
                   </tr>
                 </thead>
                 <tbody id="selectedExtras"></tbody>
+                <tfoot id="selectedExtrasFoot"></tfoot>
               </table>
             </div>
           </section>
@@ -1077,7 +1078,7 @@
                 <h3 id="paymentTitle">Condiciones de Pago:</h3>
                 <p id="paymentConditionsText" class="editable-payment" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Condiciones de pago editables" spellcheck="true" title="Haga clic para editar este texto"></p>
                 <p id="requirementText" class="requirement-text">
-                  <strong>Requerimiento:</strong> El equipo debe quedar siempre bajo techo en un lugar seguro o toldo para la protección del equipo.
+                  <strong>Requerimientos:</strong> El equipo debe quedar siempre bajo techo en un lugar seguro o toldo para la protección del equipo.
                 </p>
                 <p id="additionalChargeLegend" class="requirement-text additional-charge-legend">
                   Si el montaje debiera realizarse un día antes del evento tendrá un cobro adicional de Q1,500.<br />
@@ -1094,6 +1095,10 @@
               <div id="extrasTotalRow">
                 <span id="extrasTotalLabel">Extras</span>
                 <strong id="extrasTotal"></strong>
+              </div>
+              <div id="subtotalTotalRow" class="is-hidden">
+                <span id="subtotalTotalLabel">Subtotal</span>
+                <strong id="subtotalTotal"></strong>
               </div>
               <div id="discountTotalRow" class="is-hidden">
                 <span id="discountTotalLabel">Descuento</span>
@@ -1117,7 +1122,7 @@
 
           <section id="additionalServicesSection" class="additional-services-section is-hidden">
             <h3 id="additionalServicesTitle">Servicios Adicionales (no incluidos en la cotización):</h3>
-            <div class="additional-services-grid">
+            <div id="additionalServicesGrid" class="additional-services-grid">
               <ul>
                 <li>Presentación de Grupos musicales</li>
                 <li>2 personajes cabezones animadores</li>
@@ -1137,6 +1142,7 @@
                 <li>Pianista con Piano de Cola</li>
               </ul>
             </div>
+            <p id="additionalServicesEmpty" class="additional-services-empty is-hidden">Todos los servicios adicionales listados ya están incluidos en la cotización.</p>
           </section>
 
           <footer class="quote-footer">
