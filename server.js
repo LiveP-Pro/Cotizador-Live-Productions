@@ -61,7 +61,9 @@ const equipmentCatalogOverridesPath = path.join(dataDir, "catalogo-requerimiento
 const equipmentCatalogOverridesBackupPath = path.join(dataDir, "catalogo-requerimiento-equipo-anterior.json");
 const equipmentServiceSourcesDir = path.join(dataDir, "fuentes-requerimiento-equipo");
 const maxBodyBytes = 100 * 1024 * 1024;
-const quoteSequenceStart = 10760n;
+// Conteo inicial oficial: continúa desde el último correlativo de la cuenta
+// original (11383) para evitar cruces de numeración entre sistemas.
+const quoteSequenceStart = 11384n;
 const warehouseAssetVersion = "20261207-service-import-actions-08";
 const maxWarehouseImportBytes = 15 * 1024 * 1024;
 let activeWarehouseImports = 0;
