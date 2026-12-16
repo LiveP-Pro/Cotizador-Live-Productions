@@ -541,13 +541,13 @@ const elements = {
   manualServiceAddItem: document.querySelector("#manualServiceAddItem"),
   manualServiceAddSubtitle: document.querySelector("#manualServiceAddSubtitle"),
   manualServiceAddSubtotal: document.querySelector("#manualServiceAddSubtotal"),
-  manualServiceAddTotal: document.querySelector("#manualServiceAddTotal"),
   currencySelect: document.querySelector("#currencySelect"),
   extrasScope: document.querySelector("#extrasScope"),
   extrasSearch: document.querySelector("#extrasSearch"),
   manualExtrasCount: document.querySelector("#manualExtrasCount"),
   manualExtrasAddButton: document.querySelector("#manualExtrasAddButton"),
   manualExtrasList: document.querySelector("#manualExtrasList"),
+  extrasDetailToggle: document.querySelector("#includeExtrasDetail"),
   standardExtrasFolder: document.querySelector("#standardExtrasFolder"),
   extrasList: document.querySelector("#extrasList"),
   additionalServicesButton: document.querySelector("#additionalServicesButton"),
@@ -662,6 +662,7 @@ let includeVat = false;
 let includeDiscount = false;
 let includeMountingPage = false;
 let includeAdditionalServices = false;
+let includeExtrasDetail = true;
 let extrasSearchTerm = "";
 let quoteLanguage = "es";
 const defaultIntroMessages = {
@@ -3314,6 +3315,7 @@ function buildQuoteData() {
     includeDiscount,
     includeMountingPage,
     includeAdditionalServices,
+    includeExtrasDetail,
     discountAmount: readMoneyInput(elements.discountAmount),
     language: quoteLanguage,
     introMessage,
@@ -3381,6 +3383,7 @@ function emptyQuoteData(number, quoteDate = todayIso()) {
     includeDiscount: false,
     includeMountingPage: false,
     includeAdditionalServices: false,
+    includeExtrasDetail: true,
     discountAmount: 0,
     language: "es",
     currency: "Q",
@@ -5109,7 +5112,7 @@ function renderManualServiceEditor(pkg, options = {}) {
 function renderSelectedExtrasTable(selected) {
   clearNode(elements.selectedExtras);
   if (elements.selectedExtrasFoot) clearNode(elements.selectedExtrasFoot);
-  elements.selectedExtrasSection.classList.toggle("is-hidden", selected.length === 0);
+  elements.selectedExtrasSection.classList.toggle("is-hidden", selected.length === 0 || !includeExtrasDetail);
 
   selected.forEach((extra) => {
     const row = document.createElement("tr");
@@ -5409,6 +5412,7 @@ function renderQuote() {
   renderQuoteLanguage();
   renderDocumentFields();
   renderTotals(pkg, selected);
+  if (elements.extrasDetailToggle) elements.extrasDetailToggle.checked = includeExtrasDetail;
   renderDiscountState();
   renderVatState();
   renderMountingPageState();
@@ -5454,6 +5458,7 @@ async function resetQuote() {
   includeVat = false;
   includeMountingPage = false;
   includeAdditionalServices = false;
+  includeExtrasDetail = true;
   quoteLanguage = "es";
   introMessage = defaultIntroMessages.es;
   paymentConditions = defaultPaymentConditions("es", false);
@@ -5629,6 +5634,7 @@ function applyQuoteData(data) {
   includeDiscount = Boolean(data.includeDiscount);
   includeMountingPage = Boolean(data.includeMountingPage);
   includeAdditionalServices = Boolean(data.includeAdditionalServices);
+  includeExtrasDetail = data.includeExtrasDetail !== false;
   elements.discountAmount.value = data.discountAmount || "";
   quoteLanguage = data.language === "en" ? "en" : "es";
   introMessage = typeof data.introMessage === "string" && data.introMessage.trim()
@@ -5786,6 +5792,10 @@ function bindEvents() {
     quoteCurrency = elements.currencySelect.value === "$" ? "$" : "Q";
     renderQuote();
   });
+  elements.extrasDetailToggle.addEventListener("change", () => {
+    includeExtrasDetail = elements.extrasDetailToggle.checked;
+    renderQuote();
+  });
   elements.manualServiceName.addEventListener("input", () => {
     setPackageNameOverride(currentPackage().id, elements.manualServiceName.value);
     renderQuote();
@@ -5820,14 +5830,6 @@ function bindEvents() {
     const pkg = currentPackage();
     const rows = packageEditorItems(pkg);
     insertBeforePackageTotal(rows, ["", "SUB TOTAL", 0, [], { type: "subtotal" }]);
-    setPackageItemsOverride(pkg.id, rows);
-    renderManualServiceEditor(pkg, { force: true });
-    renderQuote();
-  });
-  elements.manualServiceAddTotal.addEventListener("click", () => {
-    const pkg = currentPackage();
-    const rows = packageEditorItems(pkg).filter((item) => !isPackageTotalItem(item));
-    rows.push(["", "", undefined, [], { type: "total" }]);
     setPackageItemsOverride(pkg.id, rows);
     renderManualServiceEditor(pkg, { force: true });
     renderQuote();

@@ -7,12 +7,12 @@
     <title>Cotizador Live Productions</title>
     <link rel="icon" type="image/jpeg" href="assets/logo-live-productions.jpeg" />
     <link rel="apple-touch-icon" href="assets/logo-live-productions.jpeg" />
-    <link rel="stylesheet" href="styles.css?v=20261215-ajustes-extras-02" />
+    <link rel="stylesheet" href="styles.css?v=20261216-extras-panel-01" />
     <link rel="stylesheet" href="warehouse-inventory.css?v=20261008-stock-ingress-04" />
     <link rel="stylesheet" href="equipment-service-import.css?v=20261201-services-reader-01" />
     <link rel="stylesheet" href="equipment-name-picker.css?v=20261007-extras-02" />
     <script src="live-access.js?v=20261123-server-user-admin-01" defer></script>
-    <script src="app.js?v=20261215-ajustes-extras-02" defer></script>
+    <script src="app.js?v=20261216-extras-panel-01" defer></script>
     <script src="equipment-catalog.js?v=20261014-dj-audio-01" defer></script>
     <script src="equipment-inventory.js?v=20261122-event-times-users-01" defer></script>
     <script src="equipment-service-import.js?v=20261201-services-reader-01" defer></script>
@@ -901,17 +901,16 @@
           <button id="manualServiceAddSubtotal" class="manual-service-add-button manual-service-subtotal-button" type="button">
             + Agregar sub total
           </button>
-          <button id="manualServiceAddTotal" class="manual-service-add-button manual-service-total-button" type="button">
-            + Agregar total
-          </button>
         </div>
 
         <div class="panel-section">
+          <div class="panel-divider" role="separator"></div>
           <div class="section-heading">
-            <span>Extras</span>
-            <small id="extrasScope"></small>
+            <span>Extras manuales</span>
+            <small>Agregue y marque los extras que desea cotizar</small>
           </div>
-          <label class="extras-search-field">
+          <small id="extrasScope" class="is-hidden"></small>
+          <label class="extras-search-field is-hidden">
             Buscar extra
             <input id="extrasSearch" type="search" placeholder="Escriba el nombre del extra" autocomplete="off" />
           </label>
@@ -923,7 +922,11 @@
             <button id="manualExtrasAddButton" type="button">Preparar extras manuales</button>
           </div>
           <div id="manualExtrasList" class="extras-list manual-extras-list"></div>
-          <details id="standardExtrasFolder" class="extras-folder">
+          <label class="quote-check-field" for="includeExtrasDetail">
+            <input id="includeExtrasDetail" type="checkbox" checked />
+            <span>Mostrar tabla de extras en la cotización</span>
+          </label>
+          <details id="standardExtrasFolder" class="extras-folder is-hidden">
             <summary>
               <span>Extras disponibles</span>
               <small>Haga clic para mostrar u ocultar</small>
