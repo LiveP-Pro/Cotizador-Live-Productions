@@ -5780,6 +5780,20 @@ td.price-column {
   background: #f3f4f6;
 }
 
+.extra-manual-editor-row.manual-service-section-item {
+  background: #111111;
+  border-color: #111111;
+}
+
+.extra-manual-editor-row.manual-service-subtotal-item {
+  background: #ffffff;
+}
+
+.extras-manual-subtotal-row td {
+  font-weight: 800;
+  background: #f3f4f6;
+}
+
 .extras-subtotal-row td.price-column {
   font-family: Georgia, "Times New Roman", serif;
   font-size: 14px;

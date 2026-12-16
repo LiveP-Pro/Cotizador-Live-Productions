@@ -544,9 +544,10 @@ const elements = {
   currencySelect: document.querySelector("#currencySelect"),
   extrasScope: document.querySelector("#extrasScope"),
   extrasSearch: document.querySelector("#extrasSearch"),
-  manualExtrasCount: document.querySelector("#manualExtrasCount"),
-  manualExtrasAddButton: document.querySelector("#manualExtrasAddButton"),
   manualExtrasList: document.querySelector("#manualExtrasList"),
+  manualExtraAddItem: document.querySelector("#manualExtraAddItem"),
+  manualExtraAddSubtitle: document.querySelector("#manualExtraAddSubtitle"),
+  manualExtraAddSubtotal: document.querySelector("#manualExtraAddSubtotal"),
   extrasDetailToggle: document.querySelector("#includeExtrasDetail"),
   standardExtrasFolder: document.querySelector("#standardExtrasFolder"),
   extrasList: document.querySelector("#extrasList"),
@@ -650,6 +651,7 @@ const extraQuantities = new Map();
 const extraPrices = new Map();
 const extraDimensions = new Map();
 const extraManualDescriptions = new Map();
+const extraManualRowTypes = new Map();
 const extraComplimentary = new Map();
 const extraGeneratorDetails = new Map();
 const manualExtraBaseId = "extra-manual";
@@ -3244,14 +3246,50 @@ function selectedExtrasForQuote() {
     .map(normalizeExtra)
     .filter((extra) => selectedExtras.has(extra.id));
   const customExtras = manualExtras().filter(
-    (extra) => selectedExtras.has(extra.id) && extraManualDescription(extra.id)
+    (extra) => extra.manualType === "item" && selectedExtras.has(extra.id) && extraManualDescription(extra.id)
   );
   selected.unshift(...customExtras);
   return selected;
 }
 
+function extrasTableRows(selected) {
+  const rows = [];
+  const manualById = new Map(manualExtras().map((extra) => [extra.id, extra]));
+  const selectedIds = new Set(selected.map((extra) => extra.id));
+  manualExtraIds.forEach((id) => {
+    const rowType = manualExtraRowType(id);
+    if (rowType === "section") {
+      const rawDescription = extraManualDescription(id);
+      const isDefaultSubtitle = !rawDescription || rawDescription === "SUBTÍTULO" || rawDescription === "SECTION";
+      rows.push({
+        type: "section",
+        description: isDefaultSubtitle
+          ? quoteLanguage === "en" ? "SECTION" : "SUBTÍTULO"
+          : translateQuoteText(rawDescription)
+      });
+      return;
+    }
+    if (rowType === "subtotal") {
+      rows.push({
+        type: "subtotal",
+        description: "SUB TOTAL",
+        amount: manualExtraSubtotalAmount(id)
+      });
+      return;
+    }
+    const extra = manualById.get(id);
+    if (extra && selectedIds.has(id) && extraManualDescription(id)) {
+      rows.push({ type: "item", extra });
+    }
+  });
+  selected.forEach((extra) => {
+    if (!extra.manual) rows.push({ type: "item", extra });
+  });
+  return rows;
+}
+
 function calculateTotals(pkg, selected) {
-  const extrasTotal = selected.reduce((sum, extra) => sum + extraTotalPrice(extra), 0);
+  const extrasTotal = selected.reduce((sum, extra) => sum + extraTotalPrice(extra), 0) + manualExtraSubtotalTotal();
   const packageTotal = packageDisplayPrice(pkg);
   const subtotal = packageTotal + extrasTotal;
   const discountTotal = includeDiscount ? Math.min(readMoneyInput(elements.discountAmount), subtotal) : 0;
@@ -3296,6 +3334,7 @@ function buildQuoteData() {
     extraPrices: Object.fromEntries(extraPrices),
     extraDimensions: Object.fromEntries(extraDimensions),
     extraManualDescriptions: Object.fromEntries(extraManualDescriptions),
+    extraManualRowTypes: Object.fromEntries(extraManualRowTypes),
     manualExtraIds: [...manualExtraIds],
     extraComplimentary: Object.fromEntries(extraComplimentary),
     extraGeneratorDetails: Object.fromEntries(extraGeneratorDetails),
@@ -3375,6 +3414,7 @@ function emptyQuoteData(number, quoteDate = todayIso()) {
     extraPrices: {},
     extraDimensions: {},
     extraManualDescriptions: {},
+    extraManualRowTypes: {},
     manualExtraIds: [manualExtraBaseId],
     extraComplimentary: {},
     extraGeneratorDetails: {},
@@ -4114,6 +4154,9 @@ function normalizeExtra(row) {
     generator: Boolean(settings.generator),
     confettiNote: Boolean(settings.confettiNote),
     manual: Boolean(settings.manual),
+    manualType: settings.manualType === "section" || settings.manualType === "subtotal"
+      ? settings.manualType
+      : "item",
     manualIndex: settings.manualIndex || 1
   };
 }
@@ -4128,6 +4171,16 @@ function manualExtraNumber(extraId) {
   return match ? Number.parseInt(match[1], 10) : 1;
 }
 
+function manualExtraRowType(extraId) {
+  const type = extraManualRowTypes.get(extraId);
+  return type === "section" || type === "subtotal" ? type : "item";
+}
+
+function setManualExtraRowType(extraId, type) {
+  if (type === "section" || type === "subtotal") extraManualRowTypes.set(extraId, type);
+  else extraManualRowTypes.delete(extraId);
+}
+
 function resetManualExtras(ids = []) {
   const nextIds = [manualExtraBaseId];
   ids.filter(isManualExtraId).forEach((id) => {
@@ -4139,6 +4192,7 @@ function resetManualExtras(ids = []) {
 function removeManualExtra(extraId) {
   if (extraId === manualExtraBaseId) return;
   manualExtraIds = manualExtraIds.filter((id) => id !== extraId);
+  extraManualRowTypes.delete(extraId);
   selectedExtras.delete(extraId);
   extraQuantities.delete(extraId);
   extraPrices.delete(extraId);
@@ -4156,11 +4210,39 @@ function nextManualExtraId() {
   return `${manualExtraBaseId}-${maxNumber + 1}`;
 }
 
-function ensureManualExtraSlotCount(count) {
-  const total = Math.max(1, Math.min(50, Number.parseInt(count, 10) || 1));
-  while (manualExtraIds.length < total) {
-    manualExtraIds.push(nextManualExtraId());
+function manualExtraSubtotalAmount(extraId) {
+  const amount = Number.parseFloat(extraPrices.get(extraId));
+  return Number.isFinite(amount) && amount >= 0 ? amount : 0;
+}
+
+function manualExtraSubtotalTotal() {
+  return manualExtraIds.reduce(
+    (sum, id) => (manualExtraRowType(id) === "subtotal" ? sum + manualExtraSubtotalAmount(id) : sum),
+    0
+  );
+}
+
+function addManualExtraRow(type = "item") {
+  const id = nextManualExtraId();
+  manualExtraIds.push(id);
+  setManualExtraRowType(id, type);
+  if (type === "section") {
+    extraManualDescriptions.set(id, quoteLanguage === "en" ? "SECTION" : "SUBTÍTULO");
+  } else if (type === "subtotal") {
+    extraPrices.set(id, "0");
   }
+  renderExtrasPicker();
+  renderQuote();
+  requestAnimationFrame(() => {
+    const row = elements.manualExtrasList.querySelector(`[data-manual-extra-id="${id}"]`);
+    const input = row?.querySelector(
+      "input.extra-manual-description-input, input.manual-service-description, input.manual-service-price"
+    );
+    if (input) {
+      input.focus();
+      if (input.select) input.select();
+    }
+  });
 }
 
 function manualExtraRow(id = manualExtraBaseId, index = 1) {
@@ -4171,6 +4253,7 @@ function manualExtraRow(id = manualExtraBaseId, index = 1) {
     0,
     {
       manual: true,
+      manualType: manualExtraRowType(id),
       manualIndex: index,
       priceMode: "total",
       quantityLabel: "Cantidad",
@@ -4478,6 +4561,50 @@ function syncExtrasPickerSelection() {
   });
 }
 
+function appendManualExtraEditorRow(extra, type) {
+  const row = document.createElement("div");
+  row.dataset.manualExtraId = extra.id;
+  const deleteButton = document.createElement("button");
+  deleteButton.className = "manual-service-delete";
+  deleteButton.type = "button";
+  deleteButton.textContent = "X";
+  deleteButton.setAttribute("aria-label", type === "section" ? "Eliminar subtítulo" : "Eliminar sub total");
+  deleteButton.addEventListener("click", () => {
+    removeManualExtra(extra.id);
+    renderExtrasPicker();
+    renderQuote();
+  });
+
+  if (type === "section") {
+    row.className = "manual-service-item manual-service-section-item extra-manual-editor-row";
+    const input = makeManualServiceInput({
+      type: "text",
+      value: extraManualDescription(extra.id),
+      className: "manual-service-description"
+    });
+    input.addEventListener("input", () => {
+      setExtraManualDescription(extra.id, input.value);
+      renderQuote();
+    });
+    row.append(makeManualServiceField(quoteLanguage === "en" ? "Subtitle" : "Subtítulo", input), deleteButton);
+  } else {
+    row.className = "manual-service-item manual-service-subtotal-item extra-manual-editor-row";
+    const input = makeManualServiceInput({
+      type: "number",
+      value: manualExtraSubtotalAmount(extra.id),
+      className: "manual-service-price",
+      min: "0",
+      step: "0.01"
+    });
+    input.addEventListener("input", () => {
+      setExtraPrice(extra.id, input.value);
+      renderQuote();
+    });
+    row.append(makeManualServiceField("Sub total", input), deleteButton);
+  }
+  elements.manualExtrasList.appendChild(row);
+}
+
 function renderExtrasPicker() {
   const previousWindowScrollY = window.scrollY;
   const previousFolderScrollTop = elements.extrasList.scrollTop;
@@ -4492,9 +4619,6 @@ function renderExtrasPicker() {
       ? regularExtras.filter((extra) => normalizedSearchText(extra.description).includes(search))
       : regularExtras)
   ];
-  if (elements.manualExtrasCount && document.activeElement !== elements.manualExtrasCount) {
-    elements.manualExtrasCount.value = String(manualExtraIds.length);
-  }
 
   [...selectedExtras].forEach((id) => {
     if (!availableIds.has(id)) {
@@ -4530,6 +4654,7 @@ function renderExtrasPicker() {
       extraPrices.clear();
       extraDimensions.clear();
       extraManualDescriptions.clear();
+      extraManualRowTypes.clear();
       resetManualExtras();
       extraComplimentary.clear();
       extraGeneratorDetails.clear();
@@ -4571,10 +4696,19 @@ function renderExtrasPicker() {
   }
 
   availableExtras.forEach((extra) => {
+    if (extra.manual && extra.manualType === "section") {
+      appendManualExtraEditorRow(extra, "section");
+      return;
+    }
+    if (extra.manual && extra.manualType === "subtotal") {
+      appendManualExtraEditorRow(extra, "subtotal");
+      return;
+    }
     const isSelected = selectedExtras.has(extra.id);
     const label = document.createElement("div");
     label.className = "extra-option has-fields";
     if (extra.hasDimensions) label.classList.add("has-dimensions");
+    if (extra.manual) label.dataset.manualExtraId = extra.id;
 
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
@@ -4763,7 +4897,6 @@ function renderExtrasPicker() {
       removeButton.setAttribute("aria-label", `Eliminar extra manual ${extra.manualIndex}`);
       removeButton.addEventListener("click", () => {
         removeManualExtra(extra.id);
-        if (elements.manualExtrasCount) elements.manualExtrasCount.value = String(manualExtraIds.length);
         renderExtrasPicker();
         renderQuote();
       });
@@ -5109,23 +5242,49 @@ function renderManualServiceEditor(pkg, options = {}) {
   });
 }
 
-function renderSelectedExtrasTable(selected) {
+function renderSelectedExtrasTable(rows) {
   clearNode(elements.selectedExtras);
   if (elements.selectedExtrasFoot) clearNode(elements.selectedExtrasFoot);
-  elements.selectedExtrasSection.classList.toggle("is-hidden", selected.length === 0 || !includeExtrasDetail);
+  const hasRows = rows.length > 0;
+  elements.selectedExtrasSection.classList.toggle("is-hidden", !hasRows);
 
-  selected.forEach((extra) => {
-    const row = document.createElement("tr");
-    row.append(
+  rows.forEach((row) => {
+    const tr = document.createElement("tr");
+    if (row.type === "section") {
+      tr.className = "package-section-row extras-section-row";
+      tr.append(
+        makeCell("", "qty-column"),
+        makeCell(row.description, "package-section-title"),
+        makeCell("", "price-column")
+      );
+      elements.selectedExtras.appendChild(tr);
+      return;
+    }
+    if (row.type === "subtotal") {
+      tr.className = "package-subtotal-row extras-manual-subtotal-row";
+      tr.append(
+        makeCell("", "qty-column"),
+        makeCell(row.description),
+        makeCell(formatMoney(row.amount), "price-column")
+      );
+      elements.selectedExtras.appendChild(tr);
+      return;
+    }
+    const extra = row.extra;
+    tr.append(
       makeCell(extraQuantity(extra), "qty-column"),
       makeCell(extraDescription(extra)),
       makeCell(extraTotalLabel(extra), "price-column")
     );
-    elements.selectedExtras.appendChild(row);
+    elements.selectedExtras.appendChild(tr);
   });
 
-  if (selected.length > 0 && elements.selectedExtrasFoot) {
-    const subtotal = selected.reduce((sum, extra) => sum + extraTotalPrice(extra), 0);
+  if (hasRows && includeExtrasDetail && elements.selectedExtrasFoot) {
+    const subtotal = rows.reduce((sum, row) => {
+      if (row.type === "subtotal") return sum + row.amount;
+      if (row.type === "item") return sum + extraTotalPrice(row.extra);
+      return sum;
+    }, 0);
     const row = document.createElement("tr");
     row.className = "extras-subtotal-row";
     const labelCell = makeCell(quoteLanguage === "en" ? "Subtotal" : "Subtotal");
@@ -5243,7 +5402,7 @@ function renderDocumentFields() {
   document.title = pdfFileName;
 }
 
-function renderTotals(pkg, selected) {
+function renderTotals(pkg, selected, extrasRows = []) {
   const totals = calculateTotals(pkg, selected);
   const hideTotals = Boolean(pkg.hideTotal);
   const hasManualPackageTotal = pkg.id === "ninguno" && totals.packageTotal > 0;
@@ -5254,7 +5413,7 @@ function renderTotals(pkg, selected) {
     hideTotals || (pkg.id === "ninguno" && !hasManualPackageTotal)
   );
   elements.extrasTotal.textContent = formatMoney(totals.extrasTotal);
-  elements.extrasTotalRow.classList.toggle("is-hidden", selected.length === 0);
+  elements.extrasTotalRow.classList.toggle("is-hidden", extrasRows.length === 0 && selected.length === 0);
   const showSubtotalRow = !hideTotals && ((includeDiscount && totals.discountTotal > 0) || includeVat);
   if (elements.subtotalTotalRow && elements.subtotalTotal) {
     elements.subtotalTotal.textContent = formatMoney(totals.subtotal);
@@ -5394,6 +5553,7 @@ function renderPaymentConditions() {
 function renderQuote() {
   const pkg = currentPackage();
   const selected = selectedExtrasForQuote();
+  const extrasRows = extrasTableRows(selected);
   const hasServiceDetail = pkg.id !== "ninguno" || packageDisplayItems(pkg).length > 0;
   const hidePackageHeaderTitle = isDefaultNonePackageTitle(pkg);
 
@@ -5408,10 +5568,10 @@ function renderQuote() {
   renderServicePickerState(pkg);
   renderManualServiceEditor(pkg);
   renderPackageTable(pkg);
-  renderSelectedExtrasTable(selected);
+  renderSelectedExtrasTable(extrasRows);
   renderQuoteLanguage();
   renderDocumentFields();
-  renderTotals(pkg, selected);
+  renderTotals(pkg, selected, extrasRows);
   if (elements.extrasDetailToggle) elements.extrasDetailToggle.checked = includeExtrasDetail;
   renderDiscountState();
   renderVatState();
@@ -5441,6 +5601,7 @@ async function resetQuote() {
   extraPrices.clear();
   extraDimensions.clear();
   extraManualDescriptions.clear();
+  extraManualRowTypes.clear();
   resetManualExtras();
   extraComplimentary.clear();
   extraGeneratorDetails.clear();
@@ -5590,6 +5751,7 @@ function manualExtraIdsFromQuoteData(data) {
     ...(Array.isArray(data.manualExtraIds) ? data.manualExtraIds : []),
     ...(Array.isArray(data.selectedExtraIds) ? data.selectedExtraIds : []),
     ...Object.keys(data.extraManualDescriptions || {}),
+    ...Object.keys(data.extraManualRowTypes || {}),
     ...Object.keys(data.extraQuantities || {}),
     ...Object.keys(data.extraPrices || {})
   ];
@@ -5623,6 +5785,7 @@ function applyQuoteData(data) {
   restoreMap(extraPrices, data.extraPrices);
   restoreMap(extraDimensions, data.extraDimensions);
   restoreMap(extraManualDescriptions, data.extraManualDescriptions);
+  restoreMap(extraManualRowTypes, data.extraManualRowTypes);
   resetManualExtras(manualExtraIdsFromQuoteData(data));
   restoreMap(extraComplimentary, data.extraComplimentary);
   restoreObjectMap(extraGeneratorDetails, data.extraGeneratorDetails);
@@ -5868,12 +6031,9 @@ function bindEvents() {
     extrasSearchTerm = elements.extrasSearch.value;
     renderExtrasPicker();
   });
-  elements.manualExtrasAddButton.addEventListener("click", () => {
-    ensureManualExtraSlotCount(elements.manualExtrasCount.value);
-    elements.manualExtrasCount.value = String(manualExtraIds.length);
-    renderExtrasPicker();
-    renderQuote();
-  });
+  elements.manualExtraAddItem.addEventListener("click", () => addManualExtraRow("item"));
+  elements.manualExtraAddSubtitle.addEventListener("click", () => addManualExtraRow("section"));
+  elements.manualExtraAddSubtotal.addEventListener("click", () => addManualExtraRow("subtotal"));
 
   elements.discountAmount.addEventListener("input", renderQuote);
   window.addEventListener("afterprint", resetPrintFit);

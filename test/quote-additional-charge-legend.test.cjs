@@ -35,8 +35,8 @@ test("la leyenda de cobro por montaje/desmontaje va debajo de Requerimientos con
   assert.ok(esBlock.includes("one day before the event, an additional charge of ${additionalCharge} will apply"));
   assert.ok(esBlock.includes("one day after the event, an additional charge of ${additionalCharge} will apply"));
 
-  assert.match(html, /styles\.css\?v=20261216-extras-panel-01/);
-  assert.match(html, /app\.js\?v=20261216-extras-panel-01/);
+  assert.match(html, /styles\.css\?v=20261216-extras-botones-04/);
+  assert.match(html, /app\.js\?v=20261216-extras-botones-04/);
 });
 
 test("subtotal de extras y filtro de servicios adicionales ya cotizados", () => {
