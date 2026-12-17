@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createApp } from "../server.js";
@@ -20,4 +20,13 @@ test("Luxury se puede incrustar desde el admin del mismo origen sin permitir otr
   const csp = response.headers.get("content-security-policy") || "";
   assert.match(csp, /frame-ancestors 'self'/);
   assert.doesNotMatch(csp, /frame-ancestors \*/);
+});
+
+test("Luxury no muestra el login durante la carga inicial con sesion activa", async () => {
+  const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(html, /<main id="login-view" class="login-view" hidden>/);
+  assert.match(html, /id="boot-view"/);
+  const app = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  assert.match(app, /if \(boot\) boot\.hidden = true;/);
+  assert.match(app, /\$\("#login-view"\)\.hidden = false;/);
 });

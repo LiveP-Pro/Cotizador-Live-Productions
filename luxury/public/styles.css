@@ -60,6 +60,30 @@ button {
   font-weight: 700;
 }
 
+.boot-view {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 18px;
+  min-height: 100vh;
+  padding: 24px;
+  background: var(--paper);
+  color: var(--muted);
+}
+
+.boot-view .brand-logo {
+  width: 160px;
+  height: auto;
+}
+
+.boot-view p {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
 .login-view {
   display: grid;
   grid-template-columns: minmax(400px, 1.15fr) minmax(390px, 0.85fr);

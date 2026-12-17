@@ -222,7 +222,7 @@ const serviceRateColumns = [
 ];
 const QUOTE_DRAFT_KEY = "luxury-travel:new-quote-draft";
 const REMEMBERED_USERNAME_KEY = "luxury-travel-remembered-username-v1";
-const APP_VERSION = "97";
+const APP_VERSION = "98";
 const destinationRates = [
   { id: "aeropuerto-ciudad", destination: "AEROPUERTO / CIUDAD", oneWay: 1250, roundTrip: 2500, internal: 3000 },
   { id: "antigua", destination: "ANTIGUA", oneWay: 1500, roundTrip: 3000, internal: 3000 },
@@ -694,6 +694,8 @@ function toast(message, type = "success") {
 
 function showLogin() {
   state.user = null;
+  const boot = $("#boot-view");
+  if (boot) boot.hidden = true;
   $("#app-shell").hidden = true;
   $("#login-view").hidden = false;
   closeModal();
@@ -701,6 +703,8 @@ function showLogin() {
 }
 
 function showApp() {
+  const boot = $("#boot-view");
+  if (boot) boot.hidden = true;
   $("#login-view").hidden = true;
   $("#app-shell").hidden = false;
   $("#app-shell").classList.add("sidebar-collapsed");
