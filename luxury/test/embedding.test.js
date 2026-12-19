@@ -29,4 +29,6 @@ test("Luxury no muestra el login durante la carga inicial con sesion activa", as
   const app = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
   assert.match(app, /if \(boot\) boot\.hidden = true;/);
   assert.match(app, /\$\("#login-view"\)\.hidden = false;/);
+  assert.match(app, /window\.self !== window\.top/);
+  assert.match(app, /live:integration-auth-required/);
 });

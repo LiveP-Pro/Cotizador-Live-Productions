@@ -222,7 +222,7 @@ const serviceRateColumns = [
 ];
 const QUOTE_DRAFT_KEY = "luxury-travel:new-quote-draft";
 const REMEMBERED_USERNAME_KEY = "luxury-travel-remembered-username-v1";
-const APP_VERSION = "98";
+const APP_VERSION = "99";
 const destinationRates = [
   { id: "aeropuerto-ciudad", destination: "AEROPUERTO / CIUDAD", oneWay: 1250, roundTrip: 2500, internal: 3000 },
   { id: "antigua", destination: "ANTIGUA", oneWay: 1500, roundTrip: 3000, internal: 3000 },
@@ -696,6 +696,18 @@ function showLogin() {
   state.user = null;
   const boot = $("#boot-view");
   if (boot) boot.hidden = true;
+  if (window.self !== window.top) {
+    // Dentro del admin nunca se muestra el login de Luxury; se pide renovar
+    // la sesión del administrador.
+    $("#app-shell").hidden = true;
+    $("#login-view").hidden = true;
+    try {
+      window.parent?.postMessage({ type: "live:integration-auth-required" }, window.location.origin);
+    } catch {
+      // Si el navegador bloquea postMessage, el administrador igual valida la sesión.
+    }
+    return;
+  }
   $("#app-shell").hidden = true;
   $("#login-view").hidden = false;
   closeModal();

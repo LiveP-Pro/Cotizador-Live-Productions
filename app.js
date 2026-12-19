@@ -3182,9 +3182,33 @@ function toggleLuxuryDivision() {
   setLuxuryDivisionOpen(!isOpen);
 }
 
+function isEmbeddedInAdmin() {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function notifyEmbeddedAuthRequired() {
+  try {
+    window.parent?.postMessage({ type: "live:integration-auth-required" }, window.location.origin);
+  } catch {
+    // Si el navegador bloquea postMessage, el administrador igual valida la sesión.
+  }
+}
+
 function showLogin(message = "") {
   if (window.LIVE_SESSION?.authenticated) updateLiveSession(null);
   if (requirementsRefreshTimer) { window.clearInterval(requirementsRefreshTimer); requirementsRefreshTimer = null; }
+  if (isEmbeddedInAdmin()) {
+    // Dentro del admin nunca se muestra el login del Cotizador; se pide
+    // renovar la sesión del administrador.
+    elements.siteApp.classList.add("is-hidden");
+    elements.loginView.classList.add("is-hidden");
+    notifyEmbeddedAuthRequired();
+    return;
+  }
   elements.siteApp.classList.add("is-hidden");
   elements.loginView.classList.remove("is-hidden");
   elements.loginStatus.textContent = message;
