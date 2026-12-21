@@ -3077,17 +3077,113 @@ async function readApiJson(response) {
   try { data = await response.json(); }
   catch (_) {
     if (response.status === 401) showLogin("Inicie sesión para continuar.");
-    throw new Error(`El servidor devolvió una respuesta inválida (HTTP ${response.status}). Si estaba guardando, revise Historial antes de repetir la operación.`);
+    const transientStatus = [500, 502, 503, 504].includes(response.status);
+    const error = new Error(
+      transientStatus
+        ? `El servidor no respondió correctamente (HTTP ${response.status}). Puede ser una actualización momentánea del sistema. Si estaba guardando, revise Historial antes de repetir la operación; sus datos siguen en el formulario.`
+        : `El servidor devolvió una respuesta inválida (HTTP ${response.status}). Si estaba guardando, revise Historial antes de repetir la operación; sus datos siguen en el formulario.`
+    );
+    error.httpStatus = response.status;
+    error.isInvalidJson = true;
+    throw error;
   }
-  if (!data || typeof data !== "object") throw new Error("El servidor devolvió una respuesta incompleta.");
+  if (!data || typeof data !== "object") {
+    const error = new Error("El servidor devolvió una respuesta incompleta.");
+    error.httpStatus = response.status;
+    error.isInvalidJson = true;
+    throw error;
+  }
   if (!response.ok) {
     if (response.status === 401) showLogin("Inicie sesión para continuar.");
     const detail = Array.isArray(data.detail)
       ? data.detail.map((item) => item?.msg || item?.message || String(item)).join(" ")
       : data.detail;
-    throw new Error(data.error || detail || "No se pudo completar la operación.");
+    const error = new Error(data.error || detail || "No se pudo completar la operación.");
+    error.httpStatus = response.status;
+    error.data = data;
+    throw error;
   }
   return data;
+}
+
+const TRANSIENT_API_RETRY_DELAYS_MS = [2000, 3000, 5000, 8000, 10000, 15000, 15000];
+
+function isTransientApiError(error) {
+  if (!error) return false;
+  const status = Number(error.httpStatus || 0);
+  if (error.isInvalidJson && [404, 408, 429, 500, 502, 503, 504].includes(status)) return true;
+  if ([502, 503, 504].includes(status)) return true;
+  if (error.name === "TypeError") return true;
+  return /failed to fetch|load failed|networkerror|network request failed|fetch failed|err_connection|err_empty_response/i.test(
+    String(error.message || "")
+  );
+}
+
+function normalizeQuoteNumberValue(value) {
+  return String(value ?? "").replace(/\D/g, "").trim();
+}
+
+async function findSavedQuoteByNumber(quoteNumber, expectedData = null) {
+  const number = normalizeQuoteNumberValue(quoteNumber);
+  if (!number) return null;
+  try {
+    const history = await apiRequest(`/api/cotizaciones?search=${encodeURIComponent(number)}`, { timeoutMs: 20000 });
+    const records = Array.isArray(history?.records) ? history.records : [];
+    const expectedName = String(expectedData?.clientName || "").trim().toLowerCase();
+    const expectedTotal = Number(expectedData?.totals?.grandTotal ?? expectedData?.total ?? 0);
+    return records.find((record) => {
+      if (normalizeQuoteNumberValue(record.quoteNumber) !== number) return false;
+      if (!expectedData) return true;
+      const nameOk = !expectedName || String(record.clientName || "").trim().toLowerCase() === expectedName;
+      const totalOk = Math.abs(Number(record.total || 0) - expectedTotal) < 0.01;
+      return nameOk && totalOk;
+    }) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function currentNextQuoteNumber() {
+  try {
+    const sequence = await apiRequest("/api/secuencia", { timeoutMs: 10000 });
+    return sequence?.nextNumber ?? null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function recoverSingleSavedQuote(quoteNumber, quoteData) {
+  const record = await findSavedQuoteByNumber(quoteNumber, quoteData);
+  if (!record) return null;
+  return {
+    id: record.id,
+    fileName: record.fileName,
+    pdfUrl: record.pdfUrl,
+    nextNumber: await currentNextQuoteNumber(),
+    recovered: true
+  };
+}
+
+async function recoverBatchSavedQuotes(quotes) {
+  if (!Array.isArray(quotes) || !quotes.length) return null;
+  const verified = [];
+  for (const quote of quotes) {
+    const quoteData = quote.quoteData || {};
+    const record = await findSavedQuoteByNumber(quoteData.quoteNumber, quoteData);
+    if (!record) return null;
+    verified.push({
+      id: record.id,
+      quoteNumber: String(record.quoteNumber || quoteData.quoteNumber || ""),
+      fileName: record.fileName,
+      pdfUrl: record.pdfUrl
+    });
+  }
+  return {
+    quotes: verified,
+    folder: null,
+    nextNumber: await currentNextQuoteNumber(),
+    recovered: true
+  };
 }
 
 async function apiRequest(path, options = {}) {
@@ -3095,7 +3191,14 @@ async function apiRequest(path, options = {}) {
     throw new Error("Abra el cotizador con la app local o ejecute node server.js para guardar y buscar historial.");
   }
 
-  const { timeoutMs = 90000, signal: callerSignal, ...fetchOptions } = options;
+  const {
+    timeoutMs = 90000,
+    signal: callerSignal,
+    retryTransient = false,
+    onRetry = null,
+    retryDelaysMs = TRANSIENT_API_RETRY_DELAYS_MS,
+    ...fetchOptions
+  } = options;
   const headers = { ...(options.headers || {}) };
   const hasBody =
     Object.prototype.hasOwnProperty.call(options, "body") &&
@@ -3104,19 +3207,38 @@ async function apiRequest(path, options = {}) {
   const hasContentType = Object.keys(headers).some((key) => key.toLowerCase() === "content-type");
   if (hasBody && !hasContentType) headers["Content-Type"] = "application/json";
 
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
-  callerSignal?.addEventListener("abort", cancel, { once: true });
-  if (callerSignal?.aborted) cancel();
-  let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-  try {
-    const response = await fetch(path, { ...fetchOptions, headers, signal: controller.signal });
-    return await readApiJson(response);
-  } catch (error) {
-    if (timedOut) throw new Error("El servidor tardó demasiado. Verifique en Historial si la operación se guardó antes de repetirla; sus datos siguen en el formulario.");
-    throw error;
-  } finally { clearTimeout(timer); callerSignal?.removeEventListener("abort", cancel); }
+  const maxAttempts = retryTransient ? Math.max(1, retryDelaysMs.length + 1) : 1;
+  let attempt = 0;
+  while (attempt < maxAttempts) {
+    attempt += 1;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    callerSignal?.addEventListener("abort", cancel, { once: true });
+    if (callerSignal?.aborted) cancel();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+    try {
+      const response = await fetch(path, { ...fetchOptions, headers, signal: controller.signal });
+      return await readApiJson(response);
+    } catch (error) {
+      if (timedOut) {
+        const timeoutError = new Error("El servidor tardó demasiado. Verifique en Historial si la operación se guardó antes de repetirla; sus datos siguen en el formulario.");
+        timeoutError.isTimeout = true;
+        throw timeoutError;
+      }
+      if (callerSignal?.aborted) throw error;
+      const canRetry = retryTransient && attempt < maxAttempts && isTransientApiError(error);
+      if (!canRetry) throw error;
+      try { onRetry?.(attempt, maxAttempts, error); } catch (_) {}
+      const waitMs = retryDelaysMs[attempt - 1] ?? 5000;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      if (callerSignal?.aborted) throw error;
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", cancel);
+    }
+  }
+  throw new Error("No se pudo completar la operación.");
 }
 
 function setActivePage(page) {
@@ -3945,32 +4067,12 @@ async function saveBatchQuotes() {
 
   const activeIndex = batchState.activeIndex;
   let batchCopyResults = null;
+  let preparedQuotes = [];
 
-  try {
-    const quotes = [];
-    batchState.suppressCapture = true;
-    for (let index = 0; index < batchState.drafts.length; index += 1) {
-      batchState.activeIndex = index;
-      applyQuoteData(batchState.drafts[index].data);
-      const quoteData = buildQuoteData();
-      batchState.drafts[index].data = cloneQuoteData(quoteData);
-      quotes.push({
-        fileName: buildPdfFileName(),
-        html: await buildPdfHtml(),
-        quoteData
-      });
-      setBatchStatus(`Preparando PDF ${index + 1} de ${batchState.drafts.length}...`);
+  function applyBatchSaveResult(result, quotes) {
+    if (!Array.isArray(result.quotes) || result.quotes.length !== quotes.length || result.quotes.some(saved => !saved.id || !saved.fileName || !saved.pdfUrl)) {
+      throw new Error("La confirmación del lote está incompleta. Revise Historial antes de repetir el guardado.");
     }
-    batchState.suppressCapture = false;
-
-    setBatchStatus("Guardando cotizaciones y actualizando correlativos...");
-    const result = await apiRequest("/api/cotizaciones/lote", {
-      method: "POST",
-      timeoutMs: 180000,
-      body: JSON.stringify({ quotes })
-    });
-
-    if (!Array.isArray(result.quotes) || result.quotes.length !== quotes.length || result.quotes.some(saved => !saved.id || !saved.fileName || !saved.pdfUrl)) throw new Error("La confirmación del lote está incompleta. Revise Historial antes de repetir el guardado.");
     batchState.results = result.quotes.map((savedResult, index) => ({
       ...savedResult,
       quoteData: batchState.drafts[index]?.data || null,
@@ -3997,8 +4099,8 @@ async function saveBatchQuotes() {
     renderBatchHeaderState();
     batchCopyResults = batchState.results;
     setBatchStatus(
-      `${batchState.results.length} PDFs guardados en la web. Copia local pendiente.` +
-        ` Siguiente correlativo: ${result.nextNumber}.`,
+      `${batchState.results.length} PDFs guardados en la web.${result.recovered ? " El guardado se confirmó en el Historial tras un reintento." : ""} Copia local pendiente.` +
+        ` Siguiente correlativo: ${result.nextNumber || "actualizado"}.`,
       "success"
     );
     setDriveStatus(
@@ -4006,10 +4108,60 @@ async function saveBatchQuotes() {
       "success"
     );
     fetchHistory("", { loadMatch: false, isCurrent: () => batchState.results === batchCopyResults });
+  }
+
+  try {
+    const quotes = [];
+    batchState.suppressCapture = true;
+    for (let index = 0; index < batchState.drafts.length; index += 1) {
+      batchState.activeIndex = index;
+      applyQuoteData(batchState.drafts[index].data);
+      const quoteData = buildQuoteData();
+      batchState.drafts[index].data = cloneQuoteData(quoteData);
+      quotes.push({
+        fileName: buildPdfFileName(),
+        html: await buildPdfHtml(),
+        quoteData
+      });
+      setBatchStatus(`Preparando PDF ${index + 1} de ${batchState.drafts.length}...`);
+    }
+    preparedQuotes = quotes;
+    batchState.suppressCapture = false;
+
+    setBatchStatus("Guardando cotizaciones y actualizando correlativos...");
+    const result = await apiRequest("/api/cotizaciones/lote", {
+      method: "POST",
+      timeoutMs: 180000,
+      retryTransient: true,
+      onRetry: (attempt, maxAttempts) => {
+        setBatchStatus(`El sistema se está actualizando o no respondió. Reintentando guardar el lote (reintento ${attempt} de ${maxAttempts - 1})...`);
+      },
+      body: JSON.stringify({ quotes })
+    });
+
+    applyBatchSaveResult(result, quotes);
   } catch (error) {
     batchState.suppressCapture = false;
     batchState.saved = false;
-    setBatchStatus(error.message, "error");
+    let recovered = null;
+    if (preparedQuotes.length && (isTransientApiError(error) || error?.httpStatus === 409 || error?.isInvalidJson)) {
+      setBatchStatus("Verificando en el Historial si el lote alcanzó a guardarse...");
+      recovered = await recoverBatchSavedQuotes(preparedQuotes);
+    }
+    if (recovered) {
+      try {
+        applyBatchSaveResult(recovered, preparedQuotes);
+      } catch (recoverError) {
+        setBatchStatus(recoverError.message, "error");
+      }
+    } else {
+      setBatchStatus(
+        isTransientApiError(error)
+          ? "El servidor no respondió a tiempo (puede estar actualizándose). No se confirmó el guardado: revise Historial antes de repetir; si el lote no aparece, sus cotizaciones siguen aquí para intentar de nuevo."
+          : error.message,
+        "error"
+      );
+    }
   } finally {
     batchState.saving = false;
     elements.batchExitButton.disabled = false;
@@ -4084,10 +4236,27 @@ async function saveQuoteToFolder() {
     };
     if (!isSameContext()) return;
     setDriveStatus(isEditing ? "Actualizando cotización en la web..." : "Guardando cotización en la web...");
-    const result = await apiRequest(isEditing ? `/api/cotizaciones/${targetQuoteId}` : "/api/cotizaciones", {
-      method: isEditing ? "PUT" : "POST",
-      body: JSON.stringify(payload)
-    });
+    let result;
+    try {
+      result = await apiRequest(isEditing ? `/api/cotizaciones/${targetQuoteId}` : "/api/cotizaciones", {
+        method: isEditing ? "PUT" : "POST",
+        timeoutMs: 120000,
+        retryTransient: true,
+        onRetry: (attempt, maxAttempts) => {
+          if (isSameContext()) {
+            setDriveStatus(`El sistema se está actualizando o no respondió. Reintentando guardar (reintento ${attempt} de ${maxAttempts - 1})...`);
+          }
+        },
+        body: JSON.stringify(payload)
+      });
+    } catch (apiError) {
+      const recoverable = !isEditing && (isTransientApiError(apiError) || apiError?.httpStatus === 409 || apiError?.isInvalidJson);
+      if (!recoverable) throw apiError;
+      if (isSameContext()) setDriveStatus("Verificando en el Historial si la cotización alcanzó a guardarse...");
+      const recovered = await recoverSingleSavedQuote(quoteData.quoteNumber, quoteData);
+      if (!recovered) throw apiError;
+      result = recovered;
+    }
     if (!result.id || !result.fileName || !result.pdfUrl) throw new Error("No se recibió la confirmación completa del guardado. Revise Historial antes de repetirlo; la cotización sigue abierta.");
     savedRecord = {
       ...payload.quoteData,
@@ -4117,7 +4286,14 @@ async function saveQuoteToFolder() {
       fetchHistory("", { loadMatch: false, isCurrent: isSameContext });
     }
   } catch (error) {
-    if (isSameContext()) setDriveStatus(error.message, "error");
+    if (isSameContext()) {
+      setDriveStatus(
+        isTransientApiError(error)
+          ? "El servidor no respondió a tiempo tras varios intentos (puede estar actualizándose). Revise Historial antes de repetir; si no aparece, sus datos siguen en el formulario."
+          : error.message,
+        "error"
+      );
+    }
   } finally {
     if (quoteSaveOperation === operation) {
       quoteSaveOperation = null;

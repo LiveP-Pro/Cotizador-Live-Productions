@@ -71,3 +71,66 @@ test('caller cancellation is preserved and successful JSON responses finish norm
   await assert.rejects(h.apiRequest('/api/cotizaciones', { signal: controller.signal }), /Caller cancelled/);
   assert.equal((await h.apiRequest('/api/cotizaciones')).id, 2);
 });
+
+test('transient non-JSON 500 during a save is retried and succeeds when the server returns', async () => {
+  let requests = 0;
+  const retries = [];
+  const h = harness({ fetch: async () => {
+    requests++;
+    if (requests === 1) return new Response('<html>updating</html>', { status: 500 });
+    return new Response('{"id":7,"fileName":"Coti-11395.pdf","pdfUrl":"/pdf"}', { status: 201 });
+  } });
+  const result = await h.apiRequest('/api/cotizaciones/lote', {
+    method: 'POST',
+    body: '{"quotes":[]}',
+    retryTransient: true,
+    retryDelaysMs: [1, 1],
+    onRetry: (attempt) => retries.push(attempt)
+  });
+  assert.equal(result.id, 7);
+  assert.equal(requests, 2);
+  assert.deepEqual(retries, [1]);
+});
+
+test('network failure during a save is retried only when retryTransient is enabled', async () => {
+  let requests = 0;
+  const h = harness({ fetch: async () => {
+    requests++;
+    if (requests === 1) throw new TypeError('Failed to fetch');
+    return new Response('{"id":8}', { status: 201 });
+  } });
+  const result = await h.apiRequest('/api/cotizaciones', {
+    method: 'POST',
+    body: '{}',
+    retryTransient: true,
+    retryDelaysMs: [1, 1]
+  });
+  assert.equal(result.id, 8);
+  assert.equal(requests, 2);
+  let plainRequests = 0;
+  const h2 = harness({ fetch: async () => { plainRequests++; throw new TypeError('Failed to fetch'); } });
+  await assert.rejects(h2.apiRequest('/api/cotizaciones', { method: 'POST', body: '{}' }), /Failed to fetch/);
+  assert.equal(plainRequests, 1);
+});
+
+test('recovered saves are confirmed from history by quote number instead of duplicating', async () => {
+  const calls = [];
+  const h = harness({ fetch: async (url) => {
+    calls.push(String(url));
+    if (String(url).startsWith('/api/cotizaciones?search=')) {
+      return new Response(JSON.stringify({ records: [
+        { id: 9, quoteNumber: '11395', clientName: 'Cliente Prueba', total: 15000, fileName: 'Coti-11395.pdf', pdfUrl: '/cotizaciones-generadas/Coti-11395.pdf' }
+      ] }));
+    }
+    if (String(url) === '/api/secuencia') return new Response('{"nextNumber":"11396"}');
+    return new Response('{}');
+  } });
+  const recovered = await h.recoverSingleSavedQuote('11395', { clientName: 'Cliente Prueba', totals: { grandTotal: 15000 } });
+  assert.equal(recovered.id, 9);
+  assert.equal(recovered.nextNumber, '11396');
+  assert.equal(recovered.recovered, true);
+  assert.equal(calls.length, 2);
+  const batch = await h.recoverBatchSavedQuotes([{ quoteData: { quoteNumber: '11395', clientName: 'Cliente Prueba', totals: { grandTotal: 15000 } } }]);
+  assert.equal(batch.quotes.length, 1);
+  assert.equal(batch.quotes[0].quoteNumber, '11395');
+});
