@@ -2359,6 +2359,7 @@ const localPdfFolderStoreName = "handles";
 const localPdfFolderKey = "pdf-folder";
 const preferredLocalPdfFolderName = "Cotizaciones liveproductionsgt";
 const localPdfCopyTasks = new Map();
+let cachedLocalPdfFolderHandle = null;
 
 function assertLocalCopyActive(task) {
   if (task && !task.isCurrent()) task.controller.abort();
@@ -2416,7 +2417,11 @@ async function readLocalPdfFolderHandle() {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(localPdfFolderStoreName, "readonly");
     const request = transaction.objectStore(localPdfFolderStoreName).get(localPdfFolderKey);
-    request.onsuccess = () => resolve(request.result || null);
+    request.onsuccess = () => {
+      const handle = request.result || null;
+      cachedLocalPdfFolderHandle = handle;
+      resolve(handle);
+    };
     request.onerror = () => reject(request.error || new Error("No se pudo leer la carpeta local."));
   });
 }
@@ -2426,7 +2431,10 @@ async function writeLocalPdfFolderHandle(handle) {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(localPdfFolderStoreName, "readwrite");
     const request = transaction.objectStore(localPdfFolderStoreName).put(handle, localPdfFolderKey);
-    request.onsuccess = () => resolve();
+    request.onsuccess = () => {
+      cachedLocalPdfFolderHandle = handle;
+      resolve();
+    };
     request.onerror = () => reject(request.error || new Error("No se pudo guardar la carpeta local."));
   });
 }
@@ -2458,21 +2466,21 @@ async function chooseLocalPdfFolder(setStatus = setDriveStatus, button = null, t
   }
 
   try {
-    setStatus(`Seleccione Documentos > ${preferredLocalPdfFolderName}.`);
+    setStatus(`Seleccione Documentos > ${preferredLocalPdfFolderName} (o la carpeta local que ya usa).`);
     assertLocalCopyActive(task);
     const directoryHandle = await localCopyStep(task, window.showDirectoryPicker({
       id: "cotizaciones-liveproductionsgt",
       mode: "readwrite",
       startIn: "documents"
     }));
-    const writableHandle = await ensureWritableFolderHandle(directoryHandle, { task });
+    const writableHandle = await ensureWritableFolderHandle(directoryHandle, { task, interactive: true });
     if (!writableHandle) throw new Error("No se otorgó permiso para guardar en esa carpeta.");
-    const folderName = writableHandle.name || "";
-    if (!isPreferredLocalPdfFolderName(folderName)) {
-      throw new Error(`Seleccione la carpeta exacta: ${preferredLocalPdfFolderName}.`);
-    }
+    const folderName = writableHandle.name || preferredLocalPdfFolderName;
+    cachedLocalPdfFolderHandle = writableHandle;
     await localCopyStep(task, writeLocalPdfFolderHandle(writableHandle));
-    if (!task || task.isCurrent()) setLocalFolderStatus(`Carpeta configurada: ${folderName}.`, "success");
+    if (!task || task.isCurrent()) {
+      setLocalFolderStatus(`Carpeta configurada: ${folderName}. Las próximas cotizaciones se copiarán aquí automáticamente.`, "success");
+    }
     setStatus(`Carpeta local configurada: ${folderName}.`, "success");
     return writableHandle;
   } catch (error) {
@@ -2590,11 +2598,15 @@ async function writePdfRecordToDirectory(record, directoryHandle, setStatus = nu
 async function configuredLocalPdfFolderHandle({ interactive = false, task = null } = {}) {
   assertLocalCopyActive(task);
   if (!window.showDirectoryPicker) return null;
-  let directoryHandle = await localCopyStep(task, readLocalPdfFolderHandle().catch(() => null));
+  let directoryHandle = cachedLocalPdfFolderHandle;
+  if (!directoryHandle) {
+    directoryHandle = await localCopyStep(task, readLocalPdfFolderHandle().catch(() => null));
+  }
+  if (!directoryHandle) return null;
   directoryHandle = await ensureWritableFolderHandle(directoryHandle, { interactive, task });
   if (!directoryHandle) return null;
-  const folderName = directoryHandle.name || "";
-  return isPreferredLocalPdfFolderName(folderName) ? directoryHandle : null;
+  cachedLocalPdfFolderHandle = directoryHandle;
+  return directoryHandle;
 }
 
 async function refreshLocalFolderStatus() {
@@ -2603,19 +2615,58 @@ async function refreshLocalFolderStatus() {
     return;
   }
 
-  const directoryHandle = await configuredLocalPdfFolderHandle().catch(() => null);
+  let directoryHandle = cachedLocalPdfFolderHandle;
   if (!directoryHandle) {
-    setLocalFolderStatus(`Carpeta pendiente: ${preferredLocalPdfFolderName}.`);
+    directoryHandle = await readLocalPdfFolderHandle().catch(() => null);
+  }
+  if (!directoryHandle) {
+    setLocalFolderStatus(
+      `Carpeta local pendiente: hacé clic en "Elegir carpeta" y seleccioná Documentos > ${preferredLocalPdfFolderName} (o tu carpeta de siempre).`
+    );
     return;
   }
-
+  cachedLocalPdfFolderHandle = directoryHandle;
   const folderName = directoryHandle.name || preferredLocalPdfFolderName;
-  if (!isPreferredLocalPdfFolderName(folderName)) {
-    setLocalFolderStatus(`Vuelva a elegir la carpeta exacta: ${preferredLocalPdfFolderName}.`, "error");
-    return;
+  let permission = "granted";
+  try {
+    if (typeof directoryHandle.queryPermission === "function") {
+      permission = await directoryHandle.queryPermission({ mode: "readwrite" });
+    }
+  } catch (_) {
+    permission = "prompt";
   }
+  if (permission === "granted") {
+    setLocalFolderStatus(`Carpeta configurada: ${folderName}. Las próximas cotizaciones se copiarán aquí automáticamente.`, "success");
+  } else {
+    setLocalFolderStatus(`Carpeta configurada: ${folderName}. El navegador pedirá permiso al guardar (una vez por sesión).`);
+  }
+}
 
-  setLocalFolderStatus(`Carpeta configurada: ${folderName}.`, "success");
+// Debe llamarse al inicio del clic de Guardar (antes de await/confirm) para
+// conservar la activación del usuario y poder pedir permiso de escritura al
+// navegador si la sesión anterior quedó en estado "prompt".
+async function ensureLocalFolderPermissionForSave() {
+  if (!window.showDirectoryPicker) return null;
+  let handle = cachedLocalPdfFolderHandle;
+  if (!handle) {
+    handle = await readLocalPdfFolderHandle().catch(() => null);
+  }
+  if (!handle) return null;
+  cachedLocalPdfFolderHandle = handle;
+  try {
+    if (typeof handle.requestPermission === "function") {
+      const state = await handle.requestPermission({ mode: "readwrite" });
+      if (state === "granted") return handle;
+      return null;
+    }
+    if (typeof handle.queryPermission === "function") {
+      const state = await handle.queryPermission({ mode: "readwrite" });
+      return state === "granted" ? handle : null;
+    }
+    return handle;
+  } catch (_) {
+    return null;
+  }
 }
 
 async function runLocalPdfCopy(record, {
@@ -2666,7 +2717,7 @@ async function runLocalPdfCopy(record, {
     }
     assertLocalCopyActive(task);
     if (!directoryHandle) {
-      taskReport("Guardado en la web. Copia local pendiente: use Guardar en computadora para elegir o autorizar la carpeta.");
+      taskReport("Guardado en la web. Copia local pendiente: haga clic en Elegir carpeta (una sola vez) para autorizar la carpeta local.");
       return false;
     }
     await writePdfRecordToDirectory(record, directoryHandle, null, task);
@@ -4050,16 +4101,18 @@ async function saveBatchQuotes() {
     return;
   }
 
+  batchState.saving = true;
+  await ensureLocalFolderPermissionForSave();
   const confirmed = window.confirm(
     `¿Está seguro que desea guardar ${batchState.drafts.length} cotizaciones?\n\n` +
       `Se crearán PDFs individuales con los números escritos: ${quoteNumbers.join(", ")}.`
   );
   if (!confirmed) {
+    batchState.saving = false;
     setBatchStatus("Guardado cancelado. Ningún correlativo fue utilizado.");
     return;
   }
 
-  batchState.saving = true;
   elements.batchExitButton.disabled = true;
   elements.batchCloseButton.disabled = true;
   renderBatchHeaderState();
@@ -4193,6 +4246,13 @@ async function saveQuoteToFolder() {
   if (quoteSaveOperation || batchState.saving) return;
   const targetQuoteId = editingQuoteId;
   const isEditing = Boolean(targetQuoteId);
+  const permissionOperation = { pendingPermission: true };
+  quoteSaveOperation = permissionOperation;
+  try {
+    await ensureLocalFolderPermissionForSave();
+  } finally {
+    if (quoteSaveOperation === permissionOperation) quoteSaveOperation = null;
+  }
   const confirmed = window.confirm(
     isEditing
       ? `¿Está seguro que desea actualizar la cotización ${quoteCode()}?\n\nAceptar reemplazará el PDF de esta cotización sin cambiar el correlativo.`

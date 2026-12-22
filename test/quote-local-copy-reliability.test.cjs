@@ -564,3 +564,36 @@ test('changing quote context during a directory operation stops the copy before 
   assert.equal(created, 0);
   assert.equal(a.files.blobs.size, 0);
 });
+
+test('Elegir carpeta accepts the existing local folder even if it has a different name', async () => {
+  const a = harness();
+  const savedHandles = [];
+  a.h.writeLocalPdfFolderHandle = async handle => { savedHandles.push(handle); };
+  a.files.handle.name = 'Cotizaciones de Diana';
+  const picked = await a.h.chooseLocalPdfFolder(a.h.setDriveStatus);
+  assert.equal(picked, a.files.handle);
+  assert.equal(savedHandles.length, 1);
+  assert.match(a.statuses.at(-1).message, /Cotizaciones de Diana/);
+  assert.equal(a.statuses.at(-1).type, 'success');
+});
+
+test('saving requests stored folder permission during the click gesture and copies the PDF locally automatically', async () => {
+  const a = harness();
+  let firstFetch = true;
+  const originalFetch = a.h.fetch;
+  a.h.fetch = (url, init) => {
+    if (firstFetch && String(url) === '/api/cotizaciones') {
+      firstFetch = false;
+      a.files.events.push('webSaveStarted');
+    }
+    return originalFetch(url, init);
+  };
+  await a.h.saveQuoteToFolder();
+  await flush();
+  const permissionIndex = a.files.events.indexOf('requestPermission');
+  const webSaveIndex = a.files.events.indexOf('webSaveStarted');
+  assert.ok(permissionIndex >= 0 && webSaveIndex >= 0 && permissionIndex < webSaveIndex,
+    'permission must be requested during the user click before the web save');
+  assert.equal(a.files.blobs.size, 2, 'PDF and editable JSON are copied to the chosen local folder');
+  assert.equal(mutations(a).length, 1);
+});
