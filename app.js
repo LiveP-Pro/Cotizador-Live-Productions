@@ -40,7 +40,7 @@ const packages = [
       ["1", "Pianista con Piano de cola Blanco (1 hora)", 3850],
       ["1", "Presentación Violín Eléctrico (1 hora)", 2750],
       ["1", "Presentación Saxofonic solo show (1 hora)", 3000],
-      ["1", 'Bus de shots "Chiken Buss"', 4000]
+      ["1", 'Bus de shots "Chiken Buss"', 3750]
     ]
   },
   {
@@ -408,7 +408,7 @@ const extras = {
     ["pianista-piano-cola", "1", "Pianista con Piano de cola Blanco (1 hora)", 3850],
     ["violin-electrico", "1", "Presentación Violín Eléctrico (1 hora)", 2750],
     ["saxofonic-solo-extra", "1", "Presentación Saxofonic solo show (1 hora)", 2850],
-    ["bus-shots", "1", 'Bus de shots "Chiken Buss"', 4000],
+    ["bus-shots", "1", 'Bus de shots "Chiken Buss"', 3750],
     ["par-led-matiz", "1", "Par LED para Matiz", 150, { priceMode: "unit" }],
     ["montaje-dia-previo", "1", "Montaje 1 día antes del evento", 1500, { priceMode: "unit", priceLabel: "Precio", unitSuffix: "c/u" }],
     ["desmontaje-dia-posterior", "1", "Desmontaje 1 día después del evento", 1500, { priceMode: "unit", priceLabel: "Precio", unitSuffix: "c/u" }],

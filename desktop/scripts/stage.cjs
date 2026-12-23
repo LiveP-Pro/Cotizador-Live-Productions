@@ -29,7 +29,7 @@ const UI_FILES = Object.freeze({
     'equipment-workspace.css', 'equipment-planner.css', 'equipment-batch-events.css',
     'equipment-report-viewer.css', 'equipment-draft-transfers.css',
     'assets/logo-live-productions.jpeg', 'assets/logo-live-productions.png', 'assets/logo-luxury-travel.png',
-    'assets/montaje-forrado-blanco.jpeg', 'assets/montaje-forrado-negro.jpeg'
+    'assets/montaje-forrado-blanco-2026.jpeg', 'assets/montaje-forrado-negro-2026.jpeg'
   ]),
   luxury: Object.freeze([
     'index.html', 'app.js', 'styles.css', 'vendor/html2canvas.min.js', 'vendor/html2canvas.LICENSE.txt',
